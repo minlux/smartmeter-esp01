@@ -29,11 +29,11 @@ tags:
   - name: System
     description: Device information and control
   - name: Configuration
-    description: Wi-Fi credentials
+    description: Wi-Fi credentials and MQTT
   - name: OTA
     description: Over-the-air firmware update
   - name: SML
-    description: SML reception (raw frames)
+    description: SML reception (meter values, raw frames)
   - name: Logging
     description: Real-time log stream
 
@@ -90,6 +90,7 @@ paths:
                   frames_ok: 512
                   frames_crc_error: 1
                   frames_error: 2
+                  frames_parse_error: 0
                   last_ok_age_ms: 850
 
   /reset:
@@ -114,6 +115,38 @@ paths:
       responses:
         "200":
           description: Reset scheduled
+
+  /measurement:
+    get:
+      summary: Meter values of the last valid SML frame
+      description: >
+        Only the values sent by the meter are included (e.g. without PIN, many
+        meters send no power and the energy without decimals). Energy in kWh
+        (up to 4 decimals), power in W (up to 2 decimals, positive = import).
+        The same values (without manufacturer, meter_id, age_ms) are published
+        to MQTT `<prefix>/state` for each valid frame.
+      tags: [SML]
+      responses:
+        "200":
+          description: Meter values
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Measurement"
+              example:
+                import_kwh: 34749.6401
+                import_t1_kwh: 27460.81
+                import_t2_kwh: 7288.83
+                power_w: 4042.75
+                manufacturer: "ESY"
+                meter_id: "1ESY1234567890"
+                age_ms: 850
+        "404":
+          description: No valid SML frame received yet
+          content:
+            text/plain:
+              schema:
+                type: string
 
   /sml/raw:
     get:
@@ -377,6 +410,9 @@ components:
             frames_error:
               type: integer
               description: Invalid frames (overflow, invalid escape sequence or padding, lost bytes, gap in the byte stream)
+            frames_parse_error:
+              type: integer
+              description: Frames with valid CRC, that could not be parsed (invalid SML structure)
             last_ok_age_ms:
               type: integer
               description: Time since the last valid frame (missing, if there was none yet)
@@ -449,3 +485,47 @@ components:
         last_error:
           type: integer
           description: Reason of the last failed attempt or connection loss; CONNACK code (e.g. 4/5 = user/password refused) or -1 (network error, timeout). Missing if none.
+
+    Measurement:
+      type: object
+      description: Only the values present in the frame are included
+      properties:
+        import_kwh:
+          type: number
+          description: 1-0:1.8.0 energy import total
+        import_t1_kwh:
+          type: number
+          description: 1-0:1.8.1 energy import tariff 1
+        import_t2_kwh:
+          type: number
+          description: 1-0:1.8.2 energy import tariff 2
+        export_kwh:
+          type: number
+          description: 1-0:2.8.0 energy export total
+        export_t1_kwh:
+          type: number
+          description: 1-0:2.8.1 energy export tariff 1
+        export_t2_kwh:
+          type: number
+          description: 1-0:2.8.2 energy export tariff 2
+        power_w:
+          type: number
+          description: 1-0:16.7.0 (or 1-0:1.7.0) active power, positive = import
+        power_l1_w:
+          type: number
+          description: 1-0:36.7.0 active power L1
+        power_l2_w:
+          type: number
+          description: 1-0:56.7.0 active power L2
+        power_l3_w:
+          type: number
+          description: 1-0:76.7.0 active power L3
+        manufacturer:
+          type: string
+          description: 129-129:199.130.3 manufacturer (e.g. "APA", "ESY")
+        meter_id:
+          type: string
+          description: 1-0:0.0.0 or 1-0:96.1.0; a DIN 43863-5 server id as printed on the meter (e.g. "1APA0112345678"), otherwise text or hex
+        age_ms:
+          type: integer
+          description: Time since the frame was received

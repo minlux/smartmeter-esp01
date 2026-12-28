@@ -200,6 +200,28 @@ static void _get_sml_raw_error(void *arg, Mongoose::HttpServer::Request *request
 }
 
 
+// HTTP GET /measurement - values of the last valid SML frame (JSON), 404 if there is none
+static void _get_measurement(void *arg, Mongoose::HttpServer::Request *request,
+                             Mongoose::HttpServer::Response *response, const Mongoose::HttpServer::Route *route)
+{
+    uint32_t ageMs;
+    const sml_meter_t * const meter = app_sml_get_meter(&ageMs);
+    if (!meter)
+    {
+        response->reply(404, nullptr, "No SML frame received yet", 25);
+        return;
+    }
+    char json[512];
+    const size_t len = app_sml_meter_json(meter, true, ageMs, json, sizeof(json));
+    char header[128];
+    snprintf(header, sizeof(header),
+        MONGOOSE_OOI_HEADER_ACCESS_CONTROL_CORS
+        "Content-Type: application/json\r\n"
+        "Content-Length: %u\r\n", (unsigned)len);
+    response->reply(200, header, json, len);
+}
+
+
 // HTTP OPTIONS /firmware
 // CORS preflight response so browsers allow PUT /firmware from a different origin
 static void _options_firmware(void *arg, Mongoose::HttpServer::Request *request,
@@ -506,6 +528,7 @@ extern "C" void app_task(void * arg)
         httpServer->addHandler(Mongoose::HttpConnection::_POST_, "/reset", 0u, &_get_reset, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_OPTIONS_, "/firmware", 0u, &_options_firmware, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_PUT_, "/firmware", Mongoose::HttpServer::HANDLER_FLAGS_RECV_CHUNKED, &ota_put_firmware, nullptr);
+        httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/measurement", 0u, &_get_measurement, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/sml/raw", 0u, &_get_sml_raw, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/sml/raw/error", 0u, &_get_sml_raw_error, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/log-stream", 0u, &_server_sent_events_setup, &logStream);

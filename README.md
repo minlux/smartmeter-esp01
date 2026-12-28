@@ -8,9 +8,9 @@ Basis ist die SGW-Firmware (`pvmonitor/sgw/firmware_idf`) auf dem ESP8266_RTOS_S
 (IDF-Style, CMake). Die Bausteine dafür (WLAN, Taster, LED, REST-Server Mongoose,
 signiertes OTA) sind in dieses Repo kopiert.
 
-**Stand: Meilenstein 4** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA; SML-Rohempfang
-mit Frame-Erkennung und CRC-Prüfung; MQTT). Die Auswertung der OBIS-Werte (Meilenstein 3)
-folgt, bis dahin enthält `state` nur einen Frame-Zähler.
+**Stand: Meilenstein 1 bis 4** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA;
+SML-Empfang mit CRC-Prüfung und OBIS-Auswertung; MQTT). Eine Aufzeichnung vom Lepus fehlt
+noch, getestet ist mit einem Easymeter-Log und öffentlichen Mitschnitten.
 
 ## Hardware
 
@@ -134,10 +134,27 @@ curl -s http://<ip>/mqtt
 | Topic | Inhalt | Retain |
 |---|---|---|
 | `<prefix>/status` | `online` / `offline` (Last Will) | ja |
-| `<prefix>/state` | JSON, ein Publish pro gültigem SML-Frame | nein |
-| `<prefix>/info` | JSON: Version, Name, IP, RSSI, Uptime, freier Heap, SML-Zähler; alle 60 s | ja |
+| `<prefix>/state` | JSON mit den Messwerten, ein Publish pro gültigem SML-Frame | nein |
+| `<prefix>/info` | JSON: Version, Name, IP, RSSI, Uptime, freier Heap, SML-Zähler, Hersteller, Zählernummer; alle 60 s | ja |
 
 Präfix-Standard: `smartmeter/xxxxxx` (letzte 3 Bytes der MAC).
+
+### Messwerte
+
+`<prefix>/state` und `GET /measurement` enthalten nur die Werte, die der Zähler sendet:
+
+| Feld | OBIS | Einheit |
+|---|---|---|
+| `import_kwh`, `import_t1_kwh`, `import_t2_kwh` | 1.8.0, 1.8.1, 1.8.2 | kWh (bis 4 Nachkommastellen) |
+| `export_kwh`, `export_t1_kwh`, `export_t2_kwh` | 2.8.0, 2.8.1, 2.8.2 | kWh |
+| `power_w` | 16.7.0 (sonst 1.7.0) | W, positiv = Bezug |
+| `power_l1_w`, `power_l2_w`, `power_l3_w` | 36.7.0, 56.7.0, 76.7.0 | W |
+
+Beispiel (Easymeter Q3B): `{"import_kwh":34749.6401,"import_t1_kwh":27460.81,"import_t2_kwh":7288.83,"power_w":4042.75}`.
+`GET /measurement` enthält zusätzlich `manufacturer`, `meter_id` und `age_ms`.
+
+Der Lepus liefert ohne PIN wahrscheinlich nur ganze kWh und keine Leistung. Wie man die
+PIN bekommt und eingibt, steht in [PLAN.md](PLAN.md), Abschnitt 14.
 
 ### LED
 
@@ -165,6 +182,7 @@ dann `swagger-ui.html` im Browser.
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
 | GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA (signiertes Image) |
+| GET | `/measurement` | Messwerte des letzten gültigen SML-Frames (JSON) |
 | GET | `/sml/raw` | letzter gültiger SML-Frame (roh, als Hex) |
 | GET | `/sml/raw/error` | letzter ungültiger SML-Frame (CRC- oder Formatfehler, als Hex) |
 | GET | `/log-stream` | Log als Server-Sent Events (nur mit `APP_REDIRECT_LOG`) |
@@ -172,28 +190,32 @@ dann `swagger-ui.html` im Browser.
 ### SML-Empfang prüfen und aufzeichnen
 
 `GET /sysinfo` zeigt unter `sml` die Zähler: empfangene Bytes, gültige Frames, CRC-Fehler,
-sonstige Fehler und das Alter des letzten gültigen Frames.
+sonstige Fehler, nicht auswertbare Frames (`frames_parse_error`) und das Alter des letzten
+gültigen Frames.
 
 - `bytes` bleibt 0: Es kommt nichts an. Lesekopf, Ausrichtung und Info-Schnittstelle
   des Zählers prüfen.
 - `bytes` steigt, aber nur Fehler: Polarität (`APP_SML_INVERT_RX`) oder Baudrate prüfen.
   `GET /sml/raw/error` zeigt die Rohdaten.
 
-Aufzeichnung für die Tests:
+Aufzeichnung für die Tests (Zählernummer und Server-ID vor dem Einchecken anonymisieren,
+siehe [test/data/README.md](test/data/README.md)):
 
 ```
-curl -s http://<ip>/sml/raw | xxd -r -p > test/data/lepus_3.100_ohne_pin.bin
+curl -s http://<ip>/sml/raw | xxd -r -p > lepus.bin
 ```
 
 ## Tests (Host)
 
-Der SML-Code in `main/sml/` hat keine SDK-Abhängigkeit und wird auf dem PC getestet:
+Der SML-Code in `main/sml/` (Framer, Parser) hat keine SDK-Abhängigkeit und wird auf dem
+PC getestet:
 
 ```
 cmake -S test -B build-test && cmake --build build-test && ctest --test-dir build-test --output-on-failure
 ```
 
-Aufzeichnungen in `test/data/*.bin` werden automatisch mitgetestet.
+Aufzeichnungen in `test/data/*.bin` werden automatisch mitgetestet (Framer und Parser).
+`build-test/test_sml_parser <datei.bin>` zeigt die Werte aller Frames einer Aufzeichnung.
 
 ## Webseite ändern
 

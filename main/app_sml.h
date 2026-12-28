@@ -13,6 +13,8 @@
 /* -- Includes ------------------------------------------------------------ */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
+#include "sml_parser.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +31,7 @@ typedef struct
     uint32_t framesOk;      //number of valid frames
     uint32_t framesCrcError;//number of frames with CRC error
     uint32_t framesError;   //number of invalid frames (overflow, format, lost bytes, gap in the byte stream)
+    uint32_t framesParseError; //number of valid frames (CRC ok), which could not be parsed (SML structure)
     uint32_t lastOkMs;      //time of the last valid frame (ms since start-up); 0: none yet
 } app_sml_stats_t;
 
@@ -45,7 +48,17 @@ void app_sml_init(void);
 //poll received bytes, detect frames. call every APP_SML_TASK_CYCLE_MS
 void app_sml_task(void * arg);
 
-//set the callback for valid frames (null: none)
+//values of the last valid frame (null: none yet); ageMs: time since then (may be null)
+const sml_meter_t * app_sml_get_meter(uint32_t * ageMs);
+
+//true, if the last valid frame was parsed (the values are from this frame)
+bool app_sml_meter_is_current(void);
+
+//meter values as JSON object (only the values present), e.g. {"import_kwh":12345.6789,"power_w":-345}
+//withMeta: also manufacturer, meter_id, age_ms. returns the length (truncated to size; 512 bytes are enough)
+size_t app_sml_meter_json(const sml_meter_t * meter, bool withMeta, uint32_t ageMs, char * buf, size_t size);
+
+//set the callback for valid frames (null: none); called after the values were updated
 void app_sml_set_frame_callback(app_sml_frame_cb_t callback);
 
 const app_sml_stats_t * app_sml_get_stats(void);

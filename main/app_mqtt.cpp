@@ -209,6 +209,10 @@ static void publish_info(void)
     json.add("sml_frames_ok", (unsigned int)sml->framesOk);
     json.add("sml_frames_crc_error", (unsigned int)sml->framesCrcError);
     json.add("sml_frames_error", (unsigned int)sml->framesError);
+    json.add("sml_frames_parse_error", (unsigned int)sml->framesParseError);
+    const sml_meter_t * const meter = app_sml_get_meter(nullptr);
+    if (meter && (meter->present & SML_METER_MANUFACTURER)) json.add("manufacturer", meter->manufacturer);
+    if (meter && (meter->present & SML_METER_ID)) json.add("meter_id", meter->id);
     CjsonPtrStr data = json.toDynamicString();
     publish(topicInfo, data.cstr(), true);
     lastInfoMs = now_ms();
@@ -222,9 +226,10 @@ static void on_sml_frame(const uint8_t * frame, size_t len)
     (void)len;
     if (!app_mqtt_is_connected()) return; //not counted as dropped: without broker, there is nothing to send
 
-    //todo milestone 3: measured values (import_kwh, export_kwh, power_w, ...)
-    char message[48];
-    snprintf_(message, sizeof(message), "{\"frames_ok\":%u}", (unsigned)app_sml_get_stats()->framesOk);
+    const sml_meter_t * const meter = app_sml_get_meter(nullptr);
+    if (!meter || !app_sml_meter_is_current() || !(meter->present & SML_METER_VALUES)) return; //frame not parsed, or no values
+    char message[512];
+    app_sml_meter_json(meter, false, 0, message, sizeof(message));
     publish(topicState, message, false);
 }
 

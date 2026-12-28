@@ -13,6 +13,7 @@ set(sources
     app_sml.c
     app_mqtt.cpp
     sml/sml_framer.c
+    sml/sml_parser.c
     mgooi/mongoose.c
     mgooi/mongoose_ooi.cpp
     utilities/utils.c

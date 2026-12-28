@@ -1,6 +1,6 @@
 # Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
 
-Stand: 2026-12-28 · Status: **Meilenstein 2 und 4 umgesetzt** (M4 vorgezogen, M3 wartet auf die Aufzeichnung)
+Stand: 2026-12-28 · Status: **Meilenstein 1 bis 4 umgesetzt** (M3 ohne Lepus-Aufzeichnung, getestet mit Easymeter-Log)
 
 ## 1. Ziel
 
@@ -153,7 +153,7 @@ MQTT-Änderungen gelten sofort (Reconnect), WLAN-Änderungen nach dem Neustart.
 |---|---|---|
 | GET | `/` | Einrichtungs- bzw. Statusseite |
 | GET | `/sysinfo` | Version, Uptime, RSSI, freier Heap, MQTT-Status, SML-Zähler (ok/CRC-Fehler) |
-| GET | `/measurement` | letzte OBIS-Werte als JSON |
+| GET | `/measurement` | letzte OBIS-Werte als JSON (mit Hersteller, Zählernummer, Alter) |
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
 | GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA: `curl -X PUT --data-binary @firmware.signed.bin http://<ip>/firmware` |
@@ -175,17 +175,28 @@ MQTT-Änderungen gelten sofort (Reconnect), WLAN-Änderungen nach dem Neustart.
   bei einer Pause > 500 ms im Datenstrom. Geprüft gegen synthetische Frames (Unit-Tests)
   und lokal gegen öffentliche Mitschnitte (libsml-testing, nicht eingecheckt, keine Lizenz).
 - **CRC:** CRC-16/X-25 über den ganzen Frame bis einschließlich Padding-Byte, Low-Byte zuerst.
-- **TLV-Parser:** `SML_GetList.Res` → `valList` → OBIS, Einheit, Scaler, Wert.
-- **OBIS-Kennzahlen:**
-  - `1-0:1.8.0` Bezug gesamt, `1-0:2.8.0` Einspeisung gesamt
-  - `1-0:16.7.0` Momentanleistung (W, vorzeichenbehaftet)
-  - optional, wenn vorhanden: `1-0:36/56/76.7.0` (Leistung je Phase), `0-0:96.1.0` (Server-ID)
+- **TLV-Parser (umgesetzt, `main/sml/sml_parser.c`):** läuft erst nach gültiger CRC über
+  den ganzen Frame (Escape entfernt, im Puffer des Framers). Geht die SML-Nachrichten
+  strukturiert durch: `SML_GetList.Res` → `valList` → OBIS, Einheit, Scaler, Wert. Kann
+  mehrbytige TL-Felder (z. B. 48-Byte-Public-Key `81 81 C7 82 05 FF`) und Listen als
+  `valTime`, begrenzt die Verschachtelung und prüft alle Längen. Ein kaputter Frame liefert
+  keine Teilergebnisse. Idee und OBIS-Tabelle aus `SmlFrame` im Projekt *smarty* (CC3200),
+  dort aber Mustersuche nach `77 07` und nur einbytige TL-Felder.
+- **Werte exakt:** Mantisse (`int64`) und Zehnerexponent, kein Fließkomma. JSON mit bis
+  zu 4 Nachkommastellen (kWh) bzw. 2 (W), Nullen am Ende entfallen.
+- **OBIS-Kennzahlen (alle optional, Fehlendes wird weggelassen):**
+  - `1-0:1.8.0/1/2` Bezug gesamt/T1/T2, `1-0:2.8.0/1/2` Einspeisung gesamt/T1/T2 (Wh → kWh)
+  - `1-0:16.7.0` Momentanleistung (W, vorzeichenbehaftet); Ersatz: `1-0:1.7.0` (Easymeter)
+  - `1-0:36/56/76.7.0` Leistung je Phase
+  - `129-129:199.130.3` Hersteller, `1-0:0.0.0` oder `1-0:96.1.0` Zählernummer. Eine
+    Server-ID nach DIN 43863-5 wird wie auf dem Zähler gedruckt dargestellt (`1APA01…`).
 - **Lepus 3.100:** Der Zähler ist eine moderne Messeinrichtung. Ohne eingegebene **PIN**
   liefert er meist nur die Zählerstände ohne Nachkommastellen und keine Momentanleistung.
   Welche Werte er wirklich sendet, zeigt erst eine Aufzeichnung.
-- **Noch keine Aufzeichnung vorhanden:** Meilenstein 2 liefert deshalb zuerst
-  `/sml/raw` und ein Debug-Log, damit am Zähler echte Frames aufgezeichnet werden. Bis
-  dahin werden öffentliche SML-Beispiel-Dumps für die Tests verwendet.
+- **Testdaten:** `test/data/easymeter_q3b.bin` (5 Frames eines Easymeter Q3B, aus *smarty*,
+  Zählernummer und Server-ID anonymisiert mit `test/sml_anonymize.py`, das auch die CRCs
+  neu berechnet). Lokal zusätzlich gegen 9 öffentliche Mitschnitte (libsml-testing) geprüft:
+  alle Frames parsen. Die Lepus-Aufzeichnung fehlt noch, sie kommt anonymisiert dazu.
 - Der Parser ist **reines C** und läuft auch auf dem PC: Unit-Tests mit `gcc` und
   CMake/ctest in `test/`, unabhängig vom SDK.
 
@@ -202,7 +213,7 @@ MQTT-Änderungen gelten sofort (Reconnect), WLAN-Änderungen nach dem Neustart.
 | Topic | Inhalt | Retain |
 |---|---|---|
 | `…/status` | `online` / `offline` (LWT) | ja |
-| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` (bis M3: `{"frames_ok":n}`) | nein, pro gültigem SML-Frame |
+| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` (nur vorhandene Werte) | nein, pro gültigem SML-Frame mit Messwerten |
 | `…/info` | `{"version":…,"name":…,"ip":…,"rssi":-61,"uptime_s":1234,"heap_free":…,"sml_frames_ok":…,"sml_frames_crc_error":…,"sml_frames_error":…}` | ja, alle 60 s |
 
 Keine Home-Assistant-Discovery, keine MQTT-Befehle.
@@ -220,7 +231,7 @@ main/
   ota.*                   PUT /firmware aus SGW, ohne Server-Poll
   app_mqtt.*              MQTT-Konfiguration (NVS, REST), Verbindung, LWT, Publisher
   app_sml.*               UART-Treiber → Framer → Parser → Messwerte
-  sml/                    sml_framer.c, sml_parser.c, crc16.c (SDK-unabhängig)
+  sml/                    sml_framer.c (mit CRC), sml_parser.c (SDK-unabhängig)
   index_htmlz.c           Einrichtungsseite mit MQTT-Feldern
 test/                     Host-Tests für sml/, Beispiel-Dumps
 doc/openapi.yaml, doc/onboarding.txt
@@ -233,7 +244,9 @@ README.md
    Die Firmware baut, LED, Taster-Fenster, Onboarding und REST-OTA laufen auf der SGW2.
 2. ✅ **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
    → **Aufzeichnung am Lepus erstellen.**
-3. **SML-Parser:** OBIS-Auswertung plus Host-Unit-Tests mit der Aufzeichnung, `/measurement`.
+3. ✅ **SML-Parser:** OBIS-Auswertung, Host-Unit-Tests (synthetisch und Easymeter-Log),
+   `/measurement`, Werte in MQTT `state`. Auf der SGW2 getestet mit eingespeisten Frames.
+   → **Offen:** Lepus-Aufzeichnung (anonymisiert) als Test ergänzen.
 4. ✅ **MQTT** (vorgezogen): Konfiguration (Seite, REST, NVS), MQTT-Client von Mongoose
    (`MqttClient` in `mongoose_ooi`), LWT, `state` und `info`, Reconnect. Getestet auf der
    SGW2 mit einem Test-Broker (Login, Ablehnung, Broker-Ausfall, Präfix-Wechsel, Hostname).
@@ -263,7 +276,7 @@ README.md
 
 ## 13. Offene Fragen
 
-- keine – bereit für Meilenstein 1
+- keine
 
 ## 14. Lepus-PIN (Apator)
 
@@ -278,3 +291,10 @@ README.md
 - Die genaue Bedienfolge steht in der Lepus-Anleitung des Messstellenbetreibers.
 - Für die Firmware heißt das: Bis die PIN eingegeben ist, enthält die Aufzeichnung
   vermutlich nur 1.8.0 und 2.8.0. Der Parser muss fehlende Werte tolerieren.
+
+## 15. Optional, später
+
+- **SSE-Stream der Messwerte:** `GET /measurement/stream` (Server-Sent Events), ein Event
+  pro gültigem SML-Frame mit demselben JSON wie `/measurement`. Wie im Projekt *smarty*.
+  Aufwand gering: `SseConnection` aus `mongoose_ooi` gibt es schon (siehe `/log-stream`),
+  der Frame-Callback aus `app_sml` liefert den Takt. Noch nicht umgesetzt.

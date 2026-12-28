@@ -185,6 +185,7 @@ CjsonObject app_sysinfo_get(const uint32_t flags)
         sml.add("frames_ok", (unsigned int)stats->framesOk);
         sml.add("frames_crc_error", (unsigned int)stats->framesCrcError);
         sml.add("frames_error", (unsigned int)stats->framesError);
+        sml.add("frames_parse_error", (unsigned int)stats->framesParseError);
         if (stats->lastOkMs) sml.add("last_ok_age_ms", (unsigned int)(now - stats->lastOkMs));
         obj.add("sml", (CjsonObject&&)sml);
     }
