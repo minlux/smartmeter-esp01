@@ -1,6 +1,6 @@
 # Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
 
-Stand: 2026-12-28 · Status: **Entwurf, Runde 3**
+Stand: 2026-12-28 · Status: **Meilenstein 1 umgesetzt**
 
 ## 1. Ziel
 
@@ -127,7 +127,7 @@ Die Muster der SGW werden übernommen. Im Betrieb zeigt die LED, ob SML-Frames a
 | Onboarding (AP aktiv) | 100 ms an / 300 ms aus |
 | WLAN wird verbunden | 1 Blitz alle 1,6 s |
 | WLAN verbunden, MQTT nicht | 2 Blitze alle 1,6 s |
-| **Betrieb** (MQTT verbunden) | LED aus, **kurzer Blitz (30 ms) pro gültigem SML-Frame** |
+| **Betrieb** (MQTT verbunden) | LED aus, **kurzer Blitz (50 ms) pro gültigem SML-Frame** |
 | Betrieb, aber seit > 10 s kein gültiger SML-Frame | 3 Blitze alle 1,6 s |
 
 Begründung für den Blitz pro Frame: Der Zähler sendet etwa alle 1–4 s. So sieht man beim
@@ -218,7 +218,7 @@ README.md
 
 ## 11. Meilensteine
 
-1. **Gerüst:** Repo mit SDK-Submodul, übernommene SGW-Bausteine, SMA-Teil entfernt.
+1. ✅ **Gerüst:** Repo mit SDK-Submodul, übernommene SGW-Bausteine, SMA-Teil entfernt.
    Die Firmware baut, LED, Taster-Fenster, Onboarding und REST-OTA laufen auf der SGW2.
 2. **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
    → **Aufzeichnung am Lepus erstellen.**

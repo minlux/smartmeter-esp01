@@ -1,0 +1,21 @@
+First we want to deflate (compress) the input file `index.html` by calling
+
+```
+python deflate.py
+```
+
+This results in a file `index.htmlz`.
+
+
+Then this file shall be converted into a C char array, use the linux command line tool "xxd".
+E.g.
+
+```
+xxd -i ./index.htmlz > ../main/index_htmlz.c
+```
+
+This data can be served directly by a webserver. It only has to send header
+
+```
+Content-Encoding: deflate
+```

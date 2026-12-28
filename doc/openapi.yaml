@@ -1,0 +1,278 @@
+openapi: 3.1.0
+info:
+  title: Smartmeter (SML → MQTT) Firmware API
+  description: >
+    REST API of the ESP8266-based smart meter reader (ESP-01 on an SGW2 board).
+    The device receives SML data from an electricity meter via an IR receiver
+    on its RX pin and publishes the values to an MQTT broker.
+
+    All responses carry the header `Access-Control-Allow-Origin: *`.
+    None of the endpoints require authentication; firmware images for
+    `PUT /firmware` must be signed.
+  version: "1.0"
+
+servers:
+  - url: http://{device-ip}
+    description: Device IP address in station mode (assigned by DHCP)
+    variables:
+      device-ip:
+        default: 192.168.x.x
+  - url: http://192.168.4.1
+    description: >
+      Device in onboarding access-point mode. The open access point
+      `SMARTMETER-xxxxxx` (no password, max. 1 client) is started if no Wi-Fi
+      credentials are stored, or if the button is held for 5 s within the
+      first 20 s after boot. It stays open for 15 minutes, then the device
+      restarts.
+
+tags:
+  - name: System
+    description: Device information and control
+  - name: Configuration
+    description: Wi-Fi credentials
+  - name: OTA
+    description: Over-the-air firmware update
+  - name: Logging
+    description: Real-time log stream
+
+paths:
+
+  /:
+    get:
+      summary: Serve embedded web UI
+      description: >
+        Returns the built-in `index.html` page (setup page) that is compiled
+        into the firmware. The response body is deflate-compressed.
+      tags: [System]
+      responses:
+        "200":
+          description: HTML page (deflate-compressed)
+          headers:
+            Content-Encoding:
+              schema:
+                type: string
+                example: deflate
+          content:
+            text/html:
+              schema:
+                type: string
+                format: binary
+
+  /sysinfo:
+    get:
+      summary: Get device system information
+      tags: [System]
+      responses:
+        "200":
+          description: System information
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SysInfo"
+              example:
+                version: "1.0.0.0"
+                idf: "v3.4-dirty"
+                name: "SMARTMETER-ddeeff"
+                chip: "ESP8266 rev 1"
+                flash: "1 MB external"
+                heap:
+                  free: 32768
+                  watermark: 28000
+                wifi:
+                  ssid: "MyNetwork"
+                  bssid: "aa-bb-cc-dd-ee-ff"
+                  rssi: -65
+                  security: 3
+
+  /reset:
+    get:
+      summary: Trigger device restart
+      description: >
+        Schedules a software reset to execute ~500 ms after the response is
+        sent. `POST /reset` does the same.
+      tags: [System]
+      responses:
+        "200":
+          description: Reset scheduled
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "OK, Reset will take place soon..."
+    post:
+      summary: Trigger device restart
+      description: Same as `GET /reset`.
+      tags: [System]
+      responses:
+        "200":
+          description: Reset scheduled
+
+  /log-stream:
+    get:
+      summary: Subscribe to live log stream (SSE)
+      description: >
+        Opens a Server-Sent Events (SSE) connection. The firmware forwards
+        log lines to this stream in real time. Only one concurrent client is
+        supported; a new connection replaces the previous one.
+
+        Log lines are only forwarded if the firmware was built with
+        `APP_REDIRECT_LOG` defined (see `main/CMakeLists.txt`). Otherwise the
+        connection is accepted, but no events are sent.
+      tags: [Logging]
+      responses:
+        "200":
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "500":
+          description: Event stream could not be set up
+
+  /credentials:
+    put:
+      summary: Update Wi-Fi credentials
+      description: >
+        Merges the body into the stored credentials (like a JSON Merge Patch,
+        RFC 7396) and persists the result to NVS flash. Missing fields keep
+        the stored value, a string sets it, `null` (or `""`) deletes it.
+        An empty body is accepted and changes nothing.
+
+        Exception for the password: `ssid` without `password` deletes the
+        password (open Wi-Fi). `password` without `ssid` changes the password
+        only (`400` if no ssid is stored).
+
+        `ssid` at most 32 bytes, `password` empty or 8 to 64 characters.
+        Changes take effect after the next restart. Without ssid, the device
+        starts into onboarding mode.
+      tags: [Configuration]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Credentials"
+            example:
+              ssid: "MyNetwork"
+              password: "secret123"
+      responses:
+        "200":
+          description: Credentials updated and persisted
+        "400":
+          description: Invalid body; the reason is given as text, nothing is stored
+          content:
+            text/plain:
+              schema:
+                type: string
+
+    delete:
+      summary: Erase the stored credentials
+      description: >
+        Deletes the credentials from NVS flash (and RAM). After the next
+        restart, the device starts into onboarding mode.
+      tags: [Configuration]
+      responses:
+        "200":
+          description: Credentials erased
+
+  /firmware:
+    options:
+      summary: CORS preflight for firmware upload
+      tags: [OTA]
+      responses:
+        "200":
+          description: Preflight accepted
+
+    put:
+      summary: Upload new firmware (OTA)
+      description: >
+        Writes a signed firmware image to the inactive OTA partition. Only if
+        the RSA signature is valid, the partition is set as boot partition;
+        otherwise the written image is erased and the running firmware stays
+        active. The device does **not** restart automatically; call
+        `POST /reset` to boot into the new firmware.
+
+        `curl -X PUT --data-binary @build/smartmeter.signed.bin http://<ip>/firmware`
+      tags: [OTA]
+      requestBody:
+        description: >
+          Signed firmware image `build/smartmeter.signed.bin`, as created by
+          `sign_firmware.py` during the build: ESP8266 app image, followed by
+          the RSA-2048 signature (SHA-256, PKCS#1 v1.5, 256 bytes) and its
+          length as uint32 little-endian.
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Firmware written and boot partition set
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "OK, firmware installed successfully."
+        "403":
+          description: Invalid or missing signature; the image was discarded
+        "500":
+          description: OTA could not be started (`esp_ota_begin` failed)
+        "501":
+          description: Writing the firmware failed (`esp_ota_write` failed)
+        "502":
+          description: Finishing the OTA failed (`esp_ota_end` failed, e.g. invalid image)
+        "503":
+          description: Setting the boot partition failed
+
+
+components:
+  schemas:
+
+    SysInfo:
+      type: object
+      properties:
+        version:
+          type: string
+          description: Firmware version (`<major>.<minor>.<release>.<build>`)
+        idf:
+          type: string
+          description: ESP8266_RTOS_SDK version string
+        name:
+          type: string
+          description: Device name from the last 3 bytes of the station MAC address (`SMARTMETER-xxxxxx`); also the SSID of the onboarding access point
+        chip:
+          type: string
+        flash:
+          type: string
+        heap:
+          type: object
+          properties:
+            free:
+              type: integer
+            watermark:
+              type: integer
+              description: Minimum free heap ever observed
+        wifi:
+          type: object
+          properties:
+            ssid:
+              type: string
+            bssid:
+              type: string
+            rssi:
+              type: integer
+              description: Signal strength in dBm
+            security:
+              type: integer
+              description: Authentication mode (`wifi_auth_mode_t`)
+
+    Credentials:
+      type: object
+      properties:
+        ssid:
+          type: ["string", "null"]
+          description: Wi-Fi SSID
+        password:
+          type: ["string", "null"]
+          description: Wi-Fi password

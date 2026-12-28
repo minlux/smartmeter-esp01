@@ -1,0 +1,136 @@
+# Smartmeter: SML → MQTT mit ESP-01
+
+Firmware für einen ESP-01 (ESP8266, 1 MB Flash) auf einer SGW2-Platine mit IR-Empfänger
+am RX-Pin. Sie liest die SML-Daten eines Stromzählers und schickt sie per MQTT an einen
+Broker. Plan und Entscheidungen: [PLAN.md](PLAN.md).
+
+Basis ist die SGW-Firmware (`pvmonitor/sgw/firmware_idf`) auf dem ESP8266_RTOS_SDK
+(IDF-Style, CMake). Die Bausteine dafür (WLAN, Taster, LED, REST-Server Mongoose,
+signiertes OTA) sind in dieses Repo kopiert.
+
+**Stand: Meilenstein 1** (Gerüst: Start-Ablauf, Onboarding, REST-API, OTA). SML und
+MQTT folgen.
+
+## Hardware
+
+SGW2 (`pvmonitor/sgw/hardware/sgw2`), RX-Schaltung geändert:
+
+| Pin | Beschaltung | Verwendung |
+|---|---|---|
+| GPIO3 (RXD) | 10k Pull-up nach 3V3, IR-Fototransistor nach GND | SML-Eingang |
+| GPIO0 | 10k Pull-up, Taster nach GND | Onboarding-Taster |
+| GPIO2 | LED + 1k nach 3V3 (aktiv LOW) | Status-LED |
+| GPIO1 (TXD) | Pegelwandler zum Stecker | Log-Ausgabe (74880 Baud) |
+
+## Setup
+
+Die Toolchain wird einmal pro Rechner installiert (wie bei der SGW, siehe dort `README.md`).
+
+```
+git clone --recurse-submodules https://github.com/minlux/smartmeter-esp01.git
+cd smartmeter-esp01
+
+# Patches ins SDK einspielen (einmalig nach dem Klonen)
+cd dep/ESP8266_RTOS_SDK && git apply ../../dep_ESP8266_RTOS_SDK.patch
+cd components/json/cJSON && git apply ../../../../../dep_ESP8266_RTOS_SDK_components_json_cJSON.patch
+cd ../../../../..
+
+# Toolchain einmal installieren (falls noch nicht vorhanden)
+./dep/ESP8266_RTOS_SDK/install.sh
+```
+
+## Build
+
+```
+. envset.sh
+mkdir -p build && cd build
+cmake .. -G Ninja
+ninja
+```
+
+Das ergibt `build/smartmeter.bin` (zum seriellen Flashen) und
+`build/smartmeter.signed.bin` (für OTA).
+
+Die Version steht in `CMakeLists.txt` (`APP_VERSION_*`). Konfiguriert wird mit
+`ninja menuconfig`, das Ergebnis landet in `sdkconfig`. Während der Entwicklung steht
+der Log-Level auf Info; für ein Release auf „No output“ stellen.
+
+### Signierschlüssel
+
+OTA nimmt nur Images an, die mit dem eigenen RSA-2048-Schlüssel dieses Projekts signiert
+sind. Das ist nicht der Schlüssel der SGW.
+
+- Der private Schlüssel ist `signing/private.key` (oder `$SMARTMETER_SIGNING_KEY`). Er
+  ist **nicht in git**, also an einem sicheren Ort sichern! Ohne ihn lassen sich keine
+  OTA-Updates mehr für Geräte im Feld bauen.
+- Der öffentliche Schlüssel ist in `main/ota_key.h` einkompiliert.
+- Fehlt der private Schlüssel, wird nur `smartmeter.bin` gebaut.
+
+## Flashen (seriell, erstes Mal)
+
+```
+. envset.sh
+cd build
+ninja flash
+```
+
+Port und Baudrate stehen in `envset.sh` (`ESPPORT`, `ESPBAUD`). Beim seriellen Flashen
+darf kein Licht auf den IR-Empfänger fallen, sonst stört er RX.
+
+## OTA-Update (REST)
+
+```
+curl -i -X PUT --data-binary @build/smartmeter.signed.bin http://<ip>/firmware
+curl -i -X POST http://<ip>/reset
+```
+
+Bei ungültiger Signatur antwortet das Gerät mit `403`, und die laufende Firmware bleibt aktiv.
+
+## Bedienung
+
+### Start und Onboarding
+
+- **Ohne gespeicherte WLAN-Zugangsdaten** startet das Gerät direkt im Onboarding.
+- **Sonst** verbindet es sich sofort mit dem WLAN. Gleichzeitig ist der Taster
+  **20 s** lang aktiv: Wird er **5 s ununterbrochen** gehalten, leuchtet die LED
+  dauerhaft. Nach dem Loslassen startet das Gerät neu ins Onboarding.
+- Den Taster **nicht schon beim Einschalten** drücken (GPIO0 ist ein Boot-Pin, der ESP
+  startet sonst im Flash-Modus). Erst drücken, wenn die LED flackert.
+
+Im Onboarding gibt es den offenen Access Point `SMARTMETER-xxxxxx`, ohne Passwort und
+für 15 min. Die Einrichtungsseite liegt unter http://192.168.4.1/. Nach dem Speichern
+auf „Neustart“ klicken. Alternativ per REST:
+
+```
+curl -i -X PUT -d '{"ssid":"MeinWLAN","password":"MeinPasswort"}' http://192.168.4.1/credentials
+curl -i -X POST http://192.168.4.1/reset
+```
+
+### LED
+
+| Zustand | Muster |
+|---|---|
+| Start, Taster-Fenster offen (20 s) | schnelles Flackern (100 ms an/aus) |
+| Taster gehalten | dauerhaft an |
+| Onboarding (Access Point) | 100 ms an, 300 ms aus |
+| WLAN wird verbunden | 1 Blitz alle 1,6 s |
+| WLAN verbunden (MQTT noch nicht) | 2 Blitze alle 1,6 s |
+
+## REST-API
+
+Siehe [doc/openapi.yaml](doc/openapi.yaml). Ansehen geht mit `doc/serve.sh` und
+dann `swagger-ui.html` im Browser.
+
+| Methode | Pfad | Funktion |
+|---|---|---|
+| GET | `/` | Einrichtungsseite |
+| GET | `/sysinfo` | Version, Name, Heap, WLAN |
+| GET/POST | `/reset` | Neustart |
+| PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
+| PUT | `/firmware` | OTA (signiertes Image) |
+| GET | `/log-stream` | Log als Server-Sent Events (nur mit `APP_REDIRECT_LOG`) |
+
+## Webseite ändern
+
+`html/index.html` bearbeiten, dann `html/convert.sh` ausführen. Das erzeugt
+`main/index_htmlz.c` (deflate-komprimiert).

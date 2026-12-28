@@ -1,0 +1,53 @@
+diff --git a/requirements.txt b/requirements.txt
+index 6a979330..1b6f30eb 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,7 +1,7 @@
+ # This is a list of python packages needed for ESP-IDF. This file is used with pip.
+ # Please see the Get Started section of the ESP-IDF Programming Guide for further information.
+ #
+-setuptools
++setuptools<71
+ # The setuptools package is required to install source distributions and on some systems is not installed by default.
+ # Please keep it as the first item of this list.
+ #
+diff --git a/components/json/cJSON b/components/json/cJSON
+--- a/components/json/cJSON
++++ b/components/json/cJSON
+@@ -1 +1 @@
+-Subproject commit 3c8935676a97c7c97bf006db8312875b4f292f6c
++Subproject commit 3c8935676a97c7c97bf006db8312875b4f292f6c-dirty
+diff --git a/components/partition_table/gen_esp32part.py b/components/partition_table/gen_esp32part.py
+index ae18fa4f..8974c430 100755
+--- a/components/partition_table/gen_esp32part.py
++++ b/components/partition_table/gen_esp32part.py
+@@ -118,11 +118,11 @@ class PartitionTable(list):
+         for e in res:
+             if e.offset is not None and e.offset < last_end:
+                 if e == res[0]:
+-                    raise InputError("CSV Error: First partition offset 0x%x overlaps end of partition table 0x%x"
+-                                     % (e.offset, last_end))
++                    msg = "CSV Error: First partition offset 0x{:02x} overlaps end of partition table 0x{:02x}".format(e.offset, last_end)
++                    raise InputError(msg)
+                 else:
+-                    raise InputError("CSV Error: Partitions overlap. Partition at line %d sets offset 0x%x. Previous partition ends 0x%x"
+-                                     % (e.line_no, e.offset, last_end))
++                    msg = "CSV Error: Partitions overlap. Partition at line {} sets offset 0x{:02x}. Previous partition ends 0x{:02x}".format(e.line_no, e.offset, last_end)
++                    raise InputError(msg)
+             if e.offset is None:
+                 pad_to = 0x1000 if e.type == APP_TYPE else 4
+                 if last_end % pad_to != 0:
+diff --git a/tools/idf_monitor.py b/tools/idf_monitor.py
+index 4611ec96..c86d517c 100755
+--- a/tools/idf_monitor.py
++++ b/tools/idf_monitor.py
+@@ -65,7 +65,8 @@ CTRL_T = '\x14'
+ CTRL_Y = '\x19'
+ CTRL_P = '\x10'
+ CTRL_L = '\x0c'
+-CTRL_RBRACKET = '\x1d'  # Ctrl+]
++CTRL_RBRACKET = '\x05'  # Ctrl+E
++# CTRL_RBRACKET = '\x1d'  # Ctrl+]
+ 
+ # ANSI terminal codes (if changed, regular expressions in LineMatcher need to be udpated)
+ ANSI_RED = '\033[1;31m'

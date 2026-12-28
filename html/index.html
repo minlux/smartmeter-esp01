@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smartmeter</title>
+<style>
+.st {
+  margin-top: -1.2em;
+  margin-bottom: 1em;
+}
+
+.hint {
+  margin-top: 2em;
+  /* margin-bottom: 1em; */
+}
+
+.pf fieldset {
+  margin: 0;
+  padding: 0.35em 0 0.75em;
+  border: 0;
+}
+
+.pf label {
+  margin: 0.5em 0 0.2em;
+}
+
+.pf input,
+.pf select,
+.pf textarea {
+  padding: 0.5em 0.6em;
+  display: inline-block;
+  border: 1px solid #ccc;
+  box-shadow: inset 0 1px 3px #ddd;
+  border-radius: 4px;
+  vertical-align: middle;
+  box-sizing: border-box;
+  min-width: 24em;
+}
+.pf select {
+  height: 2.25em;
+  border: 1px solid #ccc;
+  background-color: white;
+}
+
+.pf input:focus,
+.pf select:focus,
+.pf textarea:focus {
+  outline: 0;
+  border-color: #129FEA;
+}
+
+.pf input:invalid {
+    color: #b94a48;
+    border-color: #e9322d;
+}
+
+.pfa input,
+.pfa textarea,
+.pfa select,
+.pfa {
+  display: inline-block;
+  *display: inline;
+  *zoom: 1;
+  vertical-align: middle;
+}
+.pfa textarea {
+  vertical-align: top;
+}
+
+.pfa .pcg {
+  margin-bottom: 0.5em;
+}
+.pfa .pcg label {
+  text-align: right;
+  display: inline-block;
+  vertical-align: middle;
+  width: 10em;
+  margin: 0 1em 0 0;
+}
+.pfa .pc {
+  margin: 1.5em 0 0 11em;
+}
+</style>
+</head>
+
+<body>
+<h2>Smartmeter (SML &rarr; MQTT)</h2>
+<div class="st"><i>by minlux</i></div>
+<div class="pf pfa">
+  <fieldset>
+    <div class="pcg">
+      <label for="ssid">SSID</label>
+      <input id="ssid" type="text" placeholder="Name des WLANs (2,4 GHz)">
+    </div>
+    <div class="pcg">
+      <label for="password">Passwort</label>
+      <input id="password" type="text" placeholder="WLAN-Passwort" autocomplete="off">
+    </div>
+    <div class="pc">
+      <button onclick="submit()">Speichern</button>
+      <button onclick="restart()">Neustart</button>
+    </div>
+  </fieldset>
+</div>
+<script>
+  function submit() {
+    let credentials = {};
+    let ssid = document.getElementById('ssid').value;
+    let password = document.getElementById('password').value;
+    if (ssid) credentials['ssid'] = ssid;
+    if (password) credentials['password'] = password;
+
+    //call REST API
+    let ajax = new XMLHttpRequest();
+    ajax.open('PUT', '/credentials');
+    ajax.onload = function() {
+        if (ajax.status == 200) {
+            alert('Zugangsdaten gespeichert. Sie gelten nach dem Neustart.');
+        } else {
+            alert('Fehler ' + ajax.status + ': ' + ajax.responseText);
+        }
+    };
+    ajax.send(JSON.stringify(credentials));
+  }
+
+  function restart() {
+    let ajax = new XMLHttpRequest();
+    ajax.open('POST', '/reset');
+    ajax.onload = function() {
+        alert('Gerät startet neu.');
+    };
+    ajax.send();
+  }
+</script>
+</body>
+</html>

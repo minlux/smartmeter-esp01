@@ -1,0 +1,40 @@
+diff --git a/cJSON.c b/cJSON.c
+index 60b72c0..332f2b4 100644
+--- a/cJSON.c
++++ b/cJSON.c
+@@ -489,7 +489,6 @@ static cJSON_bool print_number(const cJSON * const item, printbuffer * const out
+     size_t i = 0;
+     unsigned char number_buffer[26]; /* temporary buffer to print the number into */
+     unsigned char decimal_point = get_decimal_point();
+-    double test;
+ 
+     if (output_buffer == NULL)
+     {
+@@ -503,6 +502,11 @@ static cJSON_bool print_number(const cJSON * const item, printbuffer * const out
+     }
+     else
+     {
++    #if 1 // CJSON_PRINTF_NUMBER //lightweight serialization using "embedded printf"
++        extern int  snprintf_(char* buffer, size_t count, const char* format, ...);
++        length = snprintf_((char*)number_buffer, sizeof(number_buffer), "%f", item->valuedouble);
++    #else
++        double test;
+         /* Try 15 decimal places of precision to avoid nonsignificant nonzero digits */
+         length = sprintf((char*)number_buffer, "%1.15g", d);
+ 
+@@ -512,6 +516,7 @@ static cJSON_bool print_number(const cJSON * const item, printbuffer * const out
+             /* If not, print with 17 decimal places of precision */
+             length = sprintf((char*)number_buffer, "%1.17g", d);
+         }
++    #endif
+     }
+ 
+     /* sprintf failed or buffer overrun occurred */
+@@ -546,6 +551,7 @@ static cJSON_bool print_number(const cJSON * const item, printbuffer * const out
+     return true;
+ }
+ 
++
+ /* parse 4 digit hexadecimal number */
+ static unsigned parse_hex4(const unsigned char * const input)
+ {
