@@ -13,6 +13,7 @@
 #include "app_main.h"
 #include "app_version.h"
 #include "app_sysinfo.h"
+#include "app_sml.h"
 #include "printf/printf.h" //use lightwight alternative implementation of printf
 
 /* -- Defines ------------------------------------------------------------- */
@@ -173,6 +174,18 @@ CjsonObject app_sysinfo_get(const uint32_t flags)
         wifi.add("security", (int)ap_info.authmode);
 
         obj.add("wifi", (CjsonObject&&)wifi);
+    }
+    if (flags & APP_SYSINFO_SML)
+    {
+        const app_sml_stats_t * const stats = app_sml_get_stats();
+        const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_RATE_MS);
+        CjsonObject sml;
+        sml.add("bytes", (unsigned int)stats->bytes);
+        sml.add("frames_ok", (unsigned int)stats->framesOk);
+        sml.add("frames_crc_error", (unsigned int)stats->framesCrcError);
+        sml.add("frames_error", (unsigned int)stats->framesError);
+        if (stats->lastOkMs) sml.add("last_ok_age_ms", (unsigned int)(now - stats->lastOkMs));
+        obj.add("sml", (CjsonObject&&)sml);
     }
     return obj;
 }

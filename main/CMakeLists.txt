@@ -10,6 +10,8 @@ set(sources
     e82_wifi.c
     app_btn.c
     app_led.c
+    app_sml.c
+    sml/sml_framer.c
     mgooi/mongoose.c
     mgooi/mongoose_ooi.cpp
     utilities/utils.c
@@ -22,6 +24,7 @@ set(includes
     .
     utilities
     mgooi
+    sml
 )
 
 set(libs
@@ -51,6 +54,7 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     PRINTF_DEFAULT_FLOAT_PRECISION=2
     MG_ENABLE_CUSTOM_MILLIS=1
     MG_ENABLE_LOG=0
+    # APP_SML_INVERT_RX          # IR receiver signal inverted (light on = high); not needed on the SGW2
     # APP_REDIRECT_LOG="udp://192.168.178.45:8889"
     # APP_REDIRECT_LOG="/dev/null"
 )

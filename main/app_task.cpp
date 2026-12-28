@@ -31,6 +31,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "e82_nvs.h"
+#include "app_sml.h"
 #include "cJSON_Utils.h"
 
 
@@ -110,6 +111,7 @@ static void _get_sysinfo(void *arg, Mongoose::HttpServer::Request *request,
         APP_SYSINFO_HEAP |
         // APP_SYSINFO_TASKS |
         APP_SYSINFO_WIFI |
+        APP_SYSINFO_SML |
         0
     );
     response->replyJson(json);
@@ -147,6 +149,50 @@ static void _server_sent_events_setup(void * arg, Mongoose::HttpServer::Request 
    response->reply(500);
 }
 
+
+
+// reply a raw SML frame as hex string (text/plain), 404 if there is none
+// e.g. curl -s http://<ip>/sml/raw | xxd -r -p > frame.bin
+static void reply_frame_hex(Mongoose::HttpServer::Response * response, const uint8_t * frame, size_t len)
+{
+    if (len == 0)
+    {
+        response->reply(404, nullptr, "No SML frame received yet", 25);
+        return;
+    }
+    std::unique_ptr<char[]> hex(new char[2 * len + 1]);
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < len; ++i)
+    {
+        hex[2 * i] = digits[frame[i] >> 4];
+        hex[2 * i + 1] = digits[frame[i] & 0x0F];
+    }
+    hex[2 * len] = '\n';
+    char header[128];
+    snprintf(header, sizeof(header),
+        MONGOOSE_OOI_HEADER_ACCESS_CONTROL_CORS
+        "Content-Type: text/plain\r\n"
+        "Content-Length: %u\r\n", (unsigned)(2 * len + 1));
+    response->reply(200, header, hex.get(), 2 * len + 1); //data is copied into the send buffer
+}
+
+// HTTP GET /sml/raw - last valid SML frame (raw, with escape sequences), as hex
+static void _get_sml_raw(void *arg, Mongoose::HttpServer::Request *request,
+                         Mongoose::HttpServer::Response *response, const Mongoose::HttpServer::Route *route)
+{
+    const uint8_t * frame;
+    const size_t len = app_sml_get_last_frame(&frame);
+    reply_frame_hex(response, frame, len);
+}
+
+// HTTP GET /sml/raw/error - last invalid SML frame (CRC error or invalid format), as hex
+static void _get_sml_raw_error(void *arg, Mongoose::HttpServer::Request *request,
+                               Mongoose::HttpServer::Response *response, const Mongoose::HttpServer::Route *route)
+{
+    const uint8_t * frame;
+    const size_t len = app_sml_get_last_error_frame(&frame);
+    reply_frame_hex(response, frame, len);
+}
 
 
 // HTTP OPTIONS /firmware
@@ -453,6 +499,8 @@ extern "C" void app_task(void * arg)
         httpServer->addHandler(Mongoose::HttpConnection::_POST_, "/reset", 0u, &_get_reset, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_OPTIONS_, "/firmware", 0u, &_options_firmware, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_PUT_, "/firmware", Mongoose::HttpServer::HANDLER_FLAGS_RECV_CHUNKED, &ota_put_firmware, nullptr);
+        httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/sml/raw", 0u, &_get_sml_raw, nullptr);
+        httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/sml/raw/error", 0u, &_get_sml_raw_error, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/log-stream", 0u, &_server_sent_events_setup, &logStream);
         httpServer->addHandler(Mongoose::HttpConnection::_PUT_, "/credentials", 0u, &_put_credentials, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_DEL_, "/credentials", 0u, &_delete_credentials, nullptr);
@@ -504,6 +552,10 @@ static void restart_into_onboarding(void)
 //normal operation: connect to WiFi immediately; evaluate the button during the first 20 s
 static void operation(void)
 {
+    //SML reception (polled in the mongoose task, like the HTTP handlers)
+    app_sml_init();
+    mgooiManager.setCyclicTimer(APP_SML_TASK_CYCLE_MS, &app_sml_task, nullptr);
+
     {
         const char * const ssid = credentials.getStringValue("ssid");
         const char * const password = credentials.getStringValue("password");
@@ -529,13 +581,14 @@ static void operation(void)
         {
             app_led_set_pattern(pressedMs ? APP_LED_ON : APP_LED_START);
         }
+        //(additionally, each valid SML frame flashes the LED, see app_sml.c)
         else if (!e82_wifi_has_ip())
         {
             app_led_set_pattern(APP_LED_WIFI_CONNECTING);
         }
         else
         {
-            app_led_set_pattern(APP_LED_WIFI_CONNECTED); //todo: MQTT/SML state (milestone 2-4)
+            app_led_set_pattern(APP_LED_WIFI_CONNECTED); //todo: MQTT state (milestone 4)
         }
 
         vTaskDelay(APP_BUTTON_POLL_MS / portTICK_RATE_MS);

@@ -8,8 +8,8 @@ Basis ist die SGW-Firmware (`pvmonitor/sgw/firmware_idf`) auf dem ESP8266_RTOS_S
 (IDF-Style, CMake). Die Bausteine dafür (WLAN, Taster, LED, REST-Server Mongoose,
 signiertes OTA) sind in dieses Repo kopiert.
 
-**Stand: Meilenstein 1** (Gerüst: Start-Ablauf, Onboarding, REST-API, OTA). SML und
-MQTT folgen.
+**Stand: Meilenstein 2** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA; SML-Rohempfang
+mit Frame-Erkennung und CRC-Prüfung). Auswertung der OBIS-Werte und MQTT folgen.
 
 ## Hardware
 
@@ -20,7 +20,14 @@ SGW2 (`pvmonitor/sgw/hardware/sgw2`), RX-Schaltung geändert:
 | GPIO3 (RXD) | 10k Pull-up nach 3V3, IR-Fototransistor nach GND | SML-Eingang |
 | GPIO0 | 10k Pull-up, Taster nach GND | Onboarding-Taster |
 | GPIO2 | LED + 1k nach 3V3 (aktiv LOW) | Status-LED |
-| GPIO1 (TXD) | Pegelwandler zum Stecker | Log-Ausgabe (74880 Baud) |
+| GPIO1 (TXD) | Pegelwandler zum Stecker | Log-Ausgabe (9600 Baud) |
+
+UART0 hat nur eine Baudrate für RX und TX. Weil SML mit 9600 Baud kommt, läuft auch die
+Log-Ausgabe mit 9600 Baud. Nur die ersten Zeilen des ROM-Bootloaders kommen mit 74880 Baud.
+
+Ist das Signal des IR-Empfängers invertiert (Licht an = HIGH), in `main/CMakeLists.txt`
+`APP_SML_INVERT_RX` definieren. Bei der SGW2-Beschaltung (Fototransistor nach GND) ist das
+nicht nötig.
 
 ## Setup
 
@@ -115,6 +122,7 @@ curl -i -X POST http://192.168.4.1/reset
 | Onboarding (Access Point) | 100 ms an, 300 ms aus |
 | WLAN wird verbunden | 1 Blitz alle 1,6 s |
 | WLAN verbunden (MQTT noch nicht) | 2 Blitze alle 1,6 s |
+| gültiger SML-Frame empfangen | zusätzlich ein kurzer Blitz (50 ms) |
 
 ## REST-API
 
@@ -128,7 +136,35 @@ dann `swagger-ui.html` im Browser.
 | GET/POST | `/reset` | Neustart |
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
 | PUT | `/firmware` | OTA (signiertes Image) |
+| GET | `/sml/raw` | letzter gültiger SML-Frame (roh, als Hex) |
+| GET | `/sml/raw/error` | letzter ungültiger SML-Frame (CRC- oder Formatfehler, als Hex) |
 | GET | `/log-stream` | Log als Server-Sent Events (nur mit `APP_REDIRECT_LOG`) |
+
+### SML-Empfang prüfen und aufzeichnen
+
+`GET /sysinfo` zeigt unter `sml` die Zähler: empfangene Bytes, gültige Frames, CRC-Fehler,
+sonstige Fehler und das Alter des letzten gültigen Frames.
+
+- `bytes` bleibt 0: Es kommt nichts an. Lesekopf, Ausrichtung und Info-Schnittstelle
+  des Zählers prüfen.
+- `bytes` steigt, aber nur Fehler: Polarität (`APP_SML_INVERT_RX`) oder Baudrate prüfen.
+  `GET /sml/raw/error` zeigt die Rohdaten.
+
+Aufzeichnung für die Tests:
+
+```
+curl -s http://<ip>/sml/raw | xxd -r -p > test/data/lepus_3.100_ohne_pin.bin
+```
+
+## Tests (Host)
+
+Der SML-Code in `main/sml/` hat keine SDK-Abhängigkeit und wird auf dem PC getestet:
+
+```
+cmake -S test -B build-test && cmake --build build-test && ctest --test-dir build-test --output-on-failure
+```
+
+Aufzeichnungen in `test/data/*.bin` werden automatisch mitgetestet.
 
 ## Webseite ändern
 

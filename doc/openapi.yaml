@@ -32,6 +32,8 @@ tags:
     description: Wi-Fi credentials
   - name: OTA
     description: Over-the-air firmware update
+  - name: SML
+    description: SML reception (raw frames)
   - name: Logging
     description: Real-time log stream
 
@@ -83,6 +85,12 @@ paths:
                   bssid: "aa-bb-cc-dd-ee-ff"
                   rssi: -65
                   security: 3
+                sml:
+                  bytes: 123456
+                  frames_ok: 512
+                  frames_crc_error: 1
+                  frames_error: 2
+                  last_ok_age_ms: 850
 
   /reset:
     get:
@@ -106,6 +114,43 @@ paths:
       responses:
         "200":
           description: Reset scheduled
+
+  /sml/raw:
+    get:
+      summary: Last valid SML frame
+      description: >
+        Returns the last SML frame with valid CRC, as received (raw, including
+        start/end and escape sequences), as lower-case hex string followed by
+        a newline. Convert to binary e.g. with `xxd -r -p`.
+      tags: [SML]
+      responses:
+        "200":
+          description: Frame as hex string
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "1b1b1b1b01010101760400000162006200...1b1b1b1b1a004c50\n"
+        "404":
+          description: No valid frame received yet
+
+  /sml/raw/error:
+    get:
+      summary: Last invalid SML frame
+      description: >
+        Returns the last frame with CRC error or invalid format (buffer
+        overflow, invalid escape sequence, lost bytes, gap in the byte stream),
+        as far as it was received, as hex string. For diagnosis.
+      tags: [SML]
+      responses:
+        "200":
+          description: Frame as hex string
+          content:
+            text/plain:
+              schema:
+                type: string
+        "404":
+          description: No invalid frame received yet
 
   /log-stream:
     get:
@@ -266,6 +311,25 @@ components:
             security:
               type: integer
               description: Authentication mode (`wifi_auth_mode_t`)
+        sml:
+          type: object
+          description: SML reception statistics (since start-up; only in normal operation)
+          properties:
+            bytes:
+              type: integer
+              description: Received bytes
+            frames_ok:
+              type: integer
+              description: Frames with valid CRC
+            frames_crc_error:
+              type: integer
+              description: Complete frames with CRC error
+            frames_error:
+              type: integer
+              description: Invalid frames (overflow, invalid escape sequence or padding, lost bytes, gap in the byte stream)
+            last_ok_age_ms:
+              type: integer
+              description: Time since the last valid frame (missing, if there was none yet)
 
     Credentials:
       type: object

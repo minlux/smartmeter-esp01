@@ -1,6 +1,6 @@
 # Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
 
-Stand: 2026-12-28 · Status: **Meilenstein 1 umgesetzt**
+Stand: 2026-12-28 · Status: **Meilenstein 2 umgesetzt**
 
 ## 1. Ziel
 
@@ -75,7 +75,7 @@ Die SGW-Firmware V4.x läuft auf genau dieser Hardware und bringt den größten 
 | OTA per REST | `PUT /firmware` (`ota.cpp`, mit RSA-Signatur), Partitionen ota_0/ota_1 mit je 480 KB |
 | Persistenz | `e82_nvs` (NVS) |
 | Neustart, Systeminfo | `/reset`, `/sysinfo` |
-| MQTT | **neu**, Komponente `mqtt` (esp-mqtt) ist im SDK enthalten |
+| MQTT | **neu**, MQTT-Client von Mongoose (`mg_mqtt_*`), ist in `mongoose.c` enthalten |
 | SML | **neu** |
 
 Vorgehen: Die Bausteine werden **in dieses Repo kopiert** (kein Submodul, weil sich die
@@ -83,8 +83,8 @@ beiden Projekte unabhängig entwickeln sollen). Der SMA- und Wechselrichter-Teil
 (`sma/`, `app_task.cpp`), Server-Poll-OTA und Token-Logik fallen weg; neu kommen SML
 und MQTT dazu.
 
-Die SGW-Firmware belegt heute 436 KB. Ohne SMA-Teil, dafür mit esp-mqtt (etwa
-20–30 KB) und SML-Parser (wenige KB), sollte das in die 480-KB-Partition passen.
+Nach Meilenstein 1 ist das Image 429 KB groß (Log-Level Info). MQTT über Mongoose
+braucht nur wenige KB zusätzlich, dazu kommt der SML-Parser (wenige KB).
 
 ## 4. Betriebsablauf
 
@@ -165,9 +165,14 @@ Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nic
 ## 8. SML-Empfang und Parser
 
 - UART0 RX, **9600 Baud, 8N1** (Standard für die Info-Schnittstelle moderner
-  Messeinrichtungen). Der UART-TX bleibt ungenutzt oder dient als Debug-Log.
-- **Framer:** erkennt `1B1B1B1B 01010101` … `1B1B1B1B 1A xx CRC`, behandelt
-  Escape-Sequenzen, prüft **CRC16 X.25** und resynchronisiert nach einem Timeout.
+  Messeinrichtungen). UART0 hat nur eine Baudrate, das Log auf TX läuft deshalb auch mit
+  9600 Baud. Abgefragt wird im Mongoose-Timer (20 ms), damit gibt es keinen eigenen Task.
+- **Framer (umgesetzt, `main/sml/sml_framer.c`):** sucht die Start-Sequenz byteweise,
+  wertet im Frame 4-Byte-Gruppen aus (Escape, Ende, Padding) und prüft die CRC. Er
+  resynchronisiert bei Byteverlust (nicht ausgerichtete Start-Sequenz), bei Überlauf und
+  bei einer Pause > 500 ms im Datenstrom. Geprüft gegen synthetische Frames (Unit-Tests)
+  und lokal gegen öffentliche Mitschnitte (libsml-testing, nicht eingecheckt, keine Lizenz).
+- **CRC:** CRC-16/X-25 über den ganzen Frame bis einschließlich Padding-Byte, Low-Byte zuerst.
 - **TLV-Parser:** `SML_GetList.Res` → `valList` → OBIS, Einheit, Scaler, Wert.
 - **OBIS-Kennzahlen:**
   - `1-0:1.8.0` Bezug gesamt, `1-0:2.8.0` Einspeisung gesamt
@@ -184,7 +189,9 @@ Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nic
 
 ## 9. MQTT
 
-- esp-mqtt aus dem SDK, Klartext (`mqtt://`), QoS 0
+- **MQTT-Client von Mongoose** (nicht esp-mqtt): läuft in derselben Ereignisschleife wie
+  HTTP-Server und Timer, also ohne eigenen Task und Locks und mit wenig Flash. Dafür
+  bekommt `mongoose_ooi` eine kleine `MqttConnection`-Klasse. Klartext, QoS 0.
 - Präfix: `smartmeter/<chipid>/` (konfigurierbar)
 
 | Topic | Inhalt | Retain |
@@ -207,7 +214,7 @@ main/
   mgooi/                  Mongoose (aus SGW)
   ota.*                   PUT /firmware aus SGW, ohne Server-Poll
   app_config.*            WLAN/MQTT-Konfiguration (NVS, REST)
-  app_mqtt.*              esp-mqtt, LWT, Publisher
+  app_mqtt.*              MQTT über Mongoose, LWT, Publisher
   app_sml.*               UART-Treiber → Framer → Parser → Messwerte
   sml/                    sml_framer.c, sml_parser.c, crc16.c (SDK-unabhängig)
   index_htmlz.c           Einrichtungsseite mit MQTT-Feldern
@@ -220,10 +227,11 @@ README.md
 
 1. ✅ **Gerüst:** Repo mit SDK-Submodul, übernommene SGW-Bausteine, SMA-Teil entfernt.
    Die Firmware baut, LED, Taster-Fenster, Onboarding und REST-OTA laufen auf der SGW2.
-2. **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
+2. ✅ **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
    → **Aufzeichnung am Lepus erstellen.**
 3. **SML-Parser:** OBIS-Auswertung plus Host-Unit-Tests mit der Aufzeichnung, `/measurement`.
-4. **MQTT:** Konfiguration (Seite, REST, NVS), esp-mqtt, LWT, `state` und `info`, Reconnect.
+4. **MQTT:** Konfiguration (Seite, REST, NVS), MQTT-Client von Mongoose (`MqttConnection` in
+   `mongoose_ooi`), LWT, `state` und `info`, Reconnect.
 5. **Feinschliff:** LED-Codes, Rückfall-Neustart, OpenAPI, Bedienungsanleitung, README,
    Größe prüfen (< 480 KB).
 
@@ -245,6 +253,7 @@ README.md
 | F12 | Basis | SGW-Firmware (`firmware_idf`), 20-s-Taster-Fenster |
 | F13 | OTA-Schlüssel | eigenes Schlüsselpaar |
 | F14 | PIN | noch nicht angefragt, siehe Abschnitt 14 |
+| F15 | HTTP-Server / MQTT | Mongoose für beides (statt esp_http_server / esp-mqtt) |
 
 ## 13. Offene Fragen
 
