@@ -1,0 +1,265 @@
+# Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
+
+Stand: 2026-12-28 · Status: **Entwurf, Runde 3**
+
+## 1. Ziel
+
+Ein ESP-01 (1 MB) auf einer SGW2-Platine liest über einen IR-Empfänger die SML-Daten
+eines Stromzählers (Lepus 3.100.D.S.N.N.N.N.2) am RX-Pin, dekodiert die OBIS-Werte und
+schickt sie unverschlüsselt per MQTT an einen Broker.
+
+- Einrichtung (WLAN und MQTT) über einen eigenen Access Point mit Webseite
+- Firmware-Update (OTA) über eine REST-API
+- Status-LED an GPIO2, Taster an GPIO0
+
+## 2. Hardware: SGW2, Variante mit IR-Eingang
+
+Grundlage: `pvmonitor/sgw/hardware/sgw2/sgw_sch.pdf`. Gegenüber dem Original ist die
+RX-Schaltung geändert.
+
+| Signal | Pin | Beschaltung | Verwendung |
+|---|---|---|---|
+| RXD | GPIO3 | **geändert:** 10k Pull-up nach 3V3, IR-Fototransistor nach GND | UART0 RX, SML-Eingang |
+| GPIO0 | GPIO0 | R6 10k Pull-up, Taster PROG nach GND | Onboarding-Taster (aktiv LOW) |
+| GPIO2 | GPIO2 | LED1 + R5 1k nach 3V3 | Status-LED (aktiv LOW) |
+| TXD | GPIO1 | Pegelwandler T1 → WR_RXD (Stecker SMA) | nicht benötigt; optional Debug-Log |
+| RST | – | DS1233A-Reset, Taster RST | – |
+
+Hinweise:
+
+- **GPIO0 und GPIO2 sind Boot-Pins.** Ist der Taster beim Einschalten schon gedrückt,
+  startet der ESP im Flash-Modus statt in der Firmware. Die LED-Beschaltung gegen 3V3
+  hält GPIO2 beim Boot HIGH, das passt so.
+- **Polarität RX:** Ohne Licht zieht der Pull-up auf HIGH (UART-Idle), ein IR-Puls zieht
+  auf LOW. Es sollte also ohne Invertierung funktionieren. Zur Sicherheit wird die
+  Invertierung trotzdem schaltbar (UART-Register `UCRXI`).
+- **Seriell flashen:** Fällt Licht auf den IR-Empfänger, stört das RX. Nach dem ersten
+  Flash läuft alles über die REST-OTA.
+
+## 3. Grundsatzentscheidung: ESPHome, Arduino oder SGW-Firmware als Basis
+
+### Option A: ESPHome
+
+Pro: Es gibt einen fertigen `sml`-Baustein, außerdem MQTT, Web-OTA (`/update`),
+`captive_portal` und die Möglichkeit, GPIO-Muster für LED und Taster zu konfigurieren.
+
+Contra, und das widerspricht deinen Anforderungen:
+
+- **MQTT-Broker, User und Passwort werden fest in die Firmware gebaut.** Im
+  Captive Portal von ESPHome kann man nur WLAN-Zugangsdaten eintragen.
+- Der Access Point ist bei ESPHome nur eine **Rückfallebene, wenn das WLAN nicht
+  erreichbar ist**. Ein Start per Taster (5 s im 60-s-Fenster) ginge nur über
+  Lambda-Konstrukte und ist nicht vorgesehen.
+- MQTT, Web-Server, OTA und SML zusammen sind auf 1 MB mit OTA knapp, und man hat
+  wenig Kontrolle über die Größe.
+
+→ ESPHome geht nur, wenn man den Broker fest einkompiliert und auf das Taster-Onboarding
+verzichtet. **Nicht empfohlen.**
+
+### Option B: Neue Firmware mit PlatformIO und Arduino
+
+WiFiManager, PubSubClient und ESP8266WebServer mit `Update` ergeben schnell ein
+Ergebnis. Allerdings wäre das eine zweite, abweichende Code-Basis neben deiner
+SGW-Firmware.
+
+### Option C: Auf `pvmonitor/sgw/firmware_idf` aufbauen (ESP8266_RTOS_SDK) – **gewählt**
+
+Die SGW-Firmware V4.x läuft auf genau dieser Hardware und bringt den größten Teil schon mit:
+
+| Benötigt | Vorhanden in `firmware_idf` |
+|---|---|
+| Taster-Fenster nach dem Start, 5 s halten → Onboarding | `app_btn`, Start-Logik (20-s-Fenster, wird übernommen) |
+| LED-Blinkcodes | `app_led`, Muster in `doc/pvm-sgw-onboarding.txt` |
+| Access Point mit Einrichtungsseite | `e82_wifi`, `index_htmlz.c`, `PUT /credentials` |
+| REST-API | Mongoose (`mgooi`), `doc/openapi.yaml` |
+| OTA per REST | `PUT /firmware` (`ota.cpp`, mit RSA-Signatur), Partitionen ota_0/ota_1 mit je 480 KB |
+| Persistenz | `e82_nvs` (NVS) |
+| Neustart, Systeminfo | `/reset`, `/sysinfo` |
+| MQTT | **neu**, Komponente `mqtt` (esp-mqtt) ist im SDK enthalten |
+| SML | **neu** |
+
+Vorgehen: Die Bausteine werden **in dieses Repo kopiert** (kein Submodul, weil sich die
+beiden Projekte unabhängig entwickeln sollen). Der SMA- und Wechselrichter-Teil
+(`sma/`, `app_task.cpp`), Server-Poll-OTA und Token-Logik fallen weg; neu kommen SML
+und MQTT dazu.
+
+Die SGW-Firmware belegt heute 436 KB. Ohne SMA-Teil, dafür mit esp-mqtt (etwa
+20–30 KB) und SML-Parser (wenige KB), sollte das in die 480-KB-Partition passen.
+
+## 4. Betriebsablauf
+
+Der Normalbetrieb startet sofort, das Taster-Fenster (**20 s**, wie bei der SGW) läuft parallel.
+
+```
+Power-on
+   │
+   ├─ keine gültige WLAN/MQTT-Konfiguration? ──────────────────► ONBOARDING
+   │
+   ▼
+NORMAL (sofort): WLAN verbinden, MQTT, SML lesen, publishen, REST-API
+   │
+   │  parallel, während der ersten 20 s:
+   │  GPIO0 ununterbrochen 5 s LOW?
+   │        ja → Flag "onboarding" setzen (RTC-RAM/NVS) → Neustart
+   ▼
+ONBOARDING: Access Point "SMARTMETER-<chipid>", Webseite und REST unter 192.168.4.1
+   │  gespeichert + /reset   oder   15 min Timeout
+   ▼
+Neustart → NORMAL
+```
+
+- **Kein Wechsel STA→AP zur Laufzeit:** Bei erkanntem Tastendruck wird nur ein Flag
+  gesetzt und neu gestartet. Der neue Start geht dann direkt in den AP-Modus. Das hält
+  die Firmware einfach. Der Neustart wartet, bis der Taster losgelassen ist; ein
+  Software-Neustart wertet die Boot-Pins aber ohnehin nicht neu aus.
+- Nach 20 s wird der Taster ignoriert.
+- Im Normalbetrieb verbindet sich WLAN automatisch neu, MQTT mit Backoff. Als letzte
+  Rückfallebene gibt es einen Neustart, wenn sehr lange keine Verbindung besteht (z. B. 30 min).
+
+## 5. LED-Blinkcodes (GPIO2, aktiv LOW)
+
+Die Muster der SGW werden übernommen. Im Betrieb zeigt die LED, ob SML-Frames ankommen:
+
+| Zustand | Muster |
+|---|---|
+| Start, Taster-Fenster offen (20 s) | schnelles Flackern 100/100 ms |
+| Taster wird gehalten | LED dauerhaft an, bis 5 s erreicht sind |
+| Onboarding (AP aktiv) | 100 ms an / 300 ms aus |
+| WLAN wird verbunden | 1 Blitz alle 1,6 s |
+| WLAN verbunden, MQTT nicht | 2 Blitze alle 1,6 s |
+| **Betrieb** (MQTT verbunden) | LED aus, **kurzer Blitz (30 ms) pro gültigem SML-Frame** |
+| Betrieb, aber seit > 10 s kein gültiger SML-Frame | 3 Blitze alle 1,6 s |
+
+Begründung für den Blitz pro Frame: Der Zähler sendet etwa alle 1–4 s. So sieht man beim
+Ausrichten des IR-Kopfs sofort, ob Daten mit korrekter CRC ankommen, und im Betrieb, dass
+alles läuft. Frames mit CRC-Fehler blitzen nicht.
+
+Hinweis: Bei der SGW bedeutet der Doppelblitz „Betrieb“, hier „WLAN ok, MQTT nicht“.
+
+## 6. Einrichtung und Konfiguration
+
+Neue Felder auf der Einrichtungsseite und unter `PUT /config`:
+
+- WLAN: SSID, Passwort (wie bisher)
+- MQTT: Host, Port (Standard 1883), User, Passwort (optional), Topic-Präfix
+  (Standard `smartmeter/<chipid>`), Publish-Intervall (Standard 10 s)
+
+Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nicht zurückgegeben.
+
+## 7. REST-API (Normalbetrieb und Onboarding)
+
+| Methode | Pfad | Funktion |
+|---|---|---|
+| GET | `/` | Einrichtungs- bzw. Statusseite |
+| GET | `/sysinfo` | Version, Uptime, RSSI, freier Heap, MQTT-Status, SML-Zähler (ok/CRC-Fehler) |
+| GET | `/measurement` | letzte OBIS-Werte als JSON |
+| GET/PUT | `/config` | WLAN- und MQTT-Konfiguration |
+| PUT | `/firmware` | OTA: `curl -X PUT --data-binary @firmware.signed.bin http://<ip>/firmware` |
+| POST | `/reset` | Neustart |
+| GET | `/sml/raw` | letzter roher SML-Frame als Hex (für Aufzeichnungen und Tests) |
+
+- **Schutz:** Die RSA-Signaturprüfung beim OTA wird übernommen, mit **eigenem
+  Schlüsselpaar** (nicht dem der SGW). `/config` und `/reset` bleiben ungeschützt (F11).
+- `doc/openapi.yaml` wird entsprechend angepasst.
+
+## 8. SML-Empfang und Parser
+
+- UART0 RX, **9600 Baud, 8N1** (Standard für die Info-Schnittstelle moderner
+  Messeinrichtungen). Der UART-TX bleibt ungenutzt oder dient als Debug-Log.
+- **Framer:** erkennt `1B1B1B1B 01010101` … `1B1B1B1B 1A xx CRC`, behandelt
+  Escape-Sequenzen, prüft **CRC16 X.25** und resynchronisiert nach einem Timeout.
+- **TLV-Parser:** `SML_GetList.Res` → `valList` → OBIS, Einheit, Scaler, Wert.
+- **OBIS-Kennzahlen:**
+  - `1-0:1.8.0` Bezug gesamt, `1-0:2.8.0` Einspeisung gesamt
+  - `1-0:16.7.0` Momentanleistung (W, vorzeichenbehaftet)
+  - optional, wenn vorhanden: `1-0:36/56/76.7.0` (Leistung je Phase), `0-0:96.1.0` (Server-ID)
+- **Lepus 3.100:** Der Zähler ist eine moderne Messeinrichtung. Ohne eingegebene **PIN**
+  liefert er meist nur die Zählerstände ohne Nachkommastellen und keine Momentanleistung.
+  Welche Werte er wirklich sendet, zeigt erst eine Aufzeichnung.
+- **Noch keine Aufzeichnung vorhanden:** Meilenstein 2 liefert deshalb zuerst
+  `/sml/raw` und ein Debug-Log, damit am Zähler echte Frames aufgezeichnet werden. Bis
+  dahin werden öffentliche SML-Beispiel-Dumps für die Tests verwendet.
+- Der Parser ist **reines C** und läuft auch auf dem PC: Unit-Tests mit `gcc` und
+  CMake/ctest in `test/`, unabhängig vom SDK.
+
+## 9. MQTT
+
+- esp-mqtt aus dem SDK, Klartext (`mqtt://`), QoS 0
+- Präfix: `smartmeter/<chipid>/` (konfigurierbar)
+
+| Topic | Inhalt | Retain |
+|---|---|---|
+| `…/status` | `online` / `offline` (LWT) | ja |
+| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` | nein, alle *n* s |
+| `…/info` | `{"version":"1.0.0","ip":"…","rssi":-61,"uptime":1234,"sml_ok":…,"sml_crc_err":…}` | ja, alle 60 s |
+
+Keine Home-Assistant-Discovery, keine MQTT-Befehle.
+
+## 10. Projektstruktur (Option C)
+
+```
+CMakeLists.txt, partitions.csv, sdkconfig.defaults
+dep/ESP8266_RTOS_SDK      (Submodul + Patches wie bei der SGW)
+main/
+  app_main.c              Start, Zustandsmaschine, Taster-Fenster
+  app_btn.*, app_led.*    aus SGW übernommen, LED-Muster erweitert
+  e82_wifi.*, e82_nvs.*, e82_sys.*   aus SGW
+  mgooi/                  Mongoose (aus SGW)
+  ota.*                   PUT /firmware aus SGW, ohne Server-Poll
+  app_config.*            WLAN/MQTT-Konfiguration (NVS, REST)
+  app_mqtt.*              esp-mqtt, LWT, Publisher
+  app_sml.*               UART-Treiber → Framer → Parser → Messwerte
+  sml/                    sml_framer.c, sml_parser.c, crc16.c (SDK-unabhängig)
+  index_htmlz.c           Einrichtungsseite mit MQTT-Feldern
+test/                     Host-Tests für sml/, Beispiel-Dumps
+doc/openapi.yaml, doc/onboarding.txt
+README.md
+```
+
+## 11. Meilensteine
+
+1. **Gerüst:** Repo mit SDK-Submodul, übernommene SGW-Bausteine, SMA-Teil entfernt.
+   Die Firmware baut, LED, Taster-Fenster, Onboarding und REST-OTA laufen auf der SGW2.
+2. **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
+   → **Aufzeichnung am Lepus erstellen.**
+3. **SML-Parser:** OBIS-Auswertung plus Host-Unit-Tests mit der Aufzeichnung, `/measurement`.
+4. **MQTT:** Konfiguration (Seite, REST, NVS), esp-mqtt, LWT, `state` und `info`, Reconnect.
+5. **Feinschliff:** LED-Codes, Rückfall-Neustart, OpenAPI, Bedienungsanleitung, README,
+   Größe prüfen (< 480 KB).
+
+## 12. Entscheidungen bisher
+
+| # | Thema | Entscheidung |
+|---|---|---|
+| F1 | Flash | 1 MB |
+| F2 | Erststart ohne Konfiguration | direkt ins Onboarding |
+| F3 | Home Assistant Discovery | nein |
+| F4 | OTA-Weg | REST-API |
+| F5 | TX | ungenutzt (optional Debug) |
+| F6 | MQTT-Befehle | nein |
+| F7 | Normalbetrieb | sofort, Taster-Fenster parallel 60 s |
+| F8 | Zähler | Lepus 3.100.D.S.N.N.N.N.2, noch keine Aufzeichnung |
+| F9 | TLS | nein |
+| F10 | LED im Betrieb | Blitz pro gültigem SML-Frame |
+| F11 | Schutz REST-API | nur Signaturprüfung beim OTA |
+| F12 | Basis | SGW-Firmware (`firmware_idf`), 20-s-Taster-Fenster |
+| F13 | OTA-Schlüssel | eigenes Schlüsselpaar |
+| F14 | PIN | noch nicht angefragt, siehe Abschnitt 14 |
+
+## 13. Offene Fragen
+
+- keine – bereit für Meilenstein 1
+
+## 14. Lepus-PIN (Apator)
+
+- Den PIN bekommt man **beim Messstellenbetreiber**, meist der örtliche Netzbetreiber.
+  Er steht oft auf dem Messstellenbescheid oder lässt sich über ein Online-Formular,
+  per Mail oder telefonisch mit der Zählernummer anfordern, in der Regel kostenlos.
+- Eingabe mit einer Taschenlampe auf den Lichtsensor des Zählers: Jedes Aufleuchten
+  zählt die aktuelle Ziffer hoch, eine Pause wechselt zur nächsten Ziffer.
+- Danach im Menü: **„InF On“** (erweiterter Datensatz auf der Info-Schnittstelle, damit
+  16.7.0 und Nachkommastellen per SML kommen) und **„PIN OFF“** (dauerhaft entsperrt,
+  sonst sperrt sich das Display nach kurzer Zeit wieder).
+- Die genaue Bedienfolge steht in der Lepus-Anleitung des Messstellenbetreibers.
+- Für die Firmware heißt das: Bis die PIN eingegeben ist, enthält die Aufzeichnung
+  vermutlich nur 1.8.0 und 2.8.0. Der Parser muss fehlende Werte tolerieren.
