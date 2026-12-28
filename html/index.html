@@ -206,7 +206,7 @@
   }
 
   function restart() {
-    request('POST', '/reset', null, function() { alert('Gerät startet neu.'); });
+    request('GET', '/reset', null, function() { alert('Gerät startet neu.'); });
   }
 
   load();

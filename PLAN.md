@@ -1,6 +1,6 @@
 # Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
 
-Stand: 2026-12-28 · Status: **Meilenstein 1 bis 4 umgesetzt** (M3 ohne Lepus-Aufzeichnung, getestet mit Easymeter-Log)
+Stand: 2026-12-28 · Status: **Meilenstein 1 bis 5 umgesetzt** (M3 ohne Lepus-Aufzeichnung, getestet mit Easymeter-Log)
 
 ## 1. Ziel
 
@@ -114,7 +114,9 @@ Neustart → NORMAL
   Software-Neustart wertet die Boot-Pins aber ohnehin nicht neu aus.
 - Nach 20 s wird der Taster ignoriert.
 - Im Normalbetrieb verbindet sich WLAN automatisch neu, MQTT mit Backoff. Als letzte
-  Rückfallebene gibt es einen Neustart, wenn sehr lange keine Verbindung besteht (z. B. 30 min).
+  Rückfallebene gibt es einen Neustart, wenn 30 min lang keine Verbindung besteht (keine
+  IP-Adresse, oder MQTT eingerichtet, aber nicht verbunden; umgesetzt in M5). Fehlende
+  SML-Frames lösen keinen Neustart aus.
 
 ## 5. LED-Blinkcodes (GPIO2, aktiv LOW)
 
@@ -157,7 +159,7 @@ MQTT-Änderungen gelten sofort (Reconnect), WLAN-Änderungen nach dem Neustart.
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
 | GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA: `curl -X PUT --data-binary @firmware.signed.bin http://<ip>/firmware` |
-| POST | `/reset` | Neustart |
+| GET | `/reset` | Neustart |
 | GET | `/sml/raw` | letzter roher SML-Frame als Hex (für Aufzeichnungen und Tests) |
 
 - **Schutz:** Die RSA-Signaturprüfung beim OTA wird übernommen, mit **eigenem
@@ -234,7 +236,7 @@ main/
   sml/                    sml_framer.c (mit CRC), sml_parser.c (SDK-unabhängig)
   index_htmlz.c           Einrichtungsseite mit MQTT-Feldern
 test/                     Host-Tests für sml/, Beispiel-Dumps
-doc/openapi.yaml, doc/onboarding.txt
+doc/openapi.yaml, doc/anleitung.md (Bedienungsanleitung)
 README.md
 ```
 
@@ -250,8 +252,10 @@ README.md
 4. ✅ **MQTT** (vorgezogen): Konfiguration (Seite, REST, NVS), MQTT-Client von Mongoose
    (`MqttClient` in `mongoose_ooi`), LWT, `state` und `info`, Reconnect. Getestet auf der
    SGW2 mit einem Test-Broker (Login, Ablehnung, Broker-Ausfall, Präfix-Wechsel, Hostname).
-5. **Feinschliff:** LED-Codes, Rückfall-Neustart, OpenAPI, Bedienungsanleitung, README,
-   Größe prüfen (< 480 KB).
+5. ✅ **Feinschliff:** Rückfall-Neustart nach 30 min ohne Verbindung (auch MQTT; getestet
+   mit 1 min), Bedienungsanleitung `doc/anleitung.md`, LED-Codes/OpenAPI/README geprüft,
+   `/sysinfo` im Onboarding ohne SML/MQTT. Log-Level bleibt INFO (Entscheidung F17).
+   Größe: 455 KB von 480 KB.
 
 ## 12. Entscheidungen bisher
 
@@ -273,6 +277,7 @@ README.md
 | F14 | PIN | noch nicht angefragt, siehe Abschnitt 14 |
 | F15 | HTTP-Server / MQTT | Mongoose für beides (statt esp_http_server / esp-mqtt) |
 | F16 | MQTT-Takt | ein `state`-Publish pro gültigem SML-Frame, kein Intervall, keine Pufferung |
+| F17 | Rückfall-Neustart, Log | Neustart nach 30 min ohne WLAN oder (falls eingerichtet) MQTT; Log-Level bleibt INFO |
 
 ## 13. Offene Fragen
 

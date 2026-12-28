@@ -98,7 +98,7 @@ paths:
       summary: Trigger device restart
       description: >
         Schedules a software reset to execute ~500 ms after the response is
-        sent. `POST /reset` does the same.
+        sent ("offline" is published to MQTT before).
       tags: [System]
       responses:
         "200":
@@ -108,14 +108,6 @@ paths:
               schema:
                 type: string
                 example: "OK, Reset will take place soon..."
-    post:
-      summary: Trigger device restart
-      description: Same as `GET /reset`.
-      tags: [System]
-      responses:
-        "200":
-          description: Reset scheduled
-
   /measurement:
     get:
       summary: Meter values of the last valid SML frame
@@ -318,7 +310,7 @@ paths:
         the RSA signature is valid, the partition is set as boot partition;
         otherwise the written image is erased and the running firmware stays
         active. The device does **not** restart automatically; call
-        `POST /reset` to boot into the new firmware.
+        `GET /reset` to boot into the new firmware.
 
         `curl -X PUT --data-binary @build/smartmeter.signed.bin http://<ip>/firmware`
       tags: [OTA]

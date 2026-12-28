@@ -8,9 +8,11 @@ Basis ist die SGW-Firmware (`pvmonitor/sgw/firmware_idf`) auf dem ESP8266_RTOS_S
 (IDF-Style, CMake). Die Bausteine dafür (WLAN, Taster, LED, REST-Server Mongoose,
 signiertes OTA) sind in dieses Repo kopiert.
 
-**Stand: Meilenstein 1 bis 4** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA;
-SML-Empfang mit CRC-Prüfung und OBIS-Auswertung; MQTT). Eine Aufzeichnung vom Lepus fehlt
-noch, getestet ist mit einem Easymeter-Log und öffentlichen Mitschnitten.
+**Stand: Meilenstein 1 bis 5** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA;
+SML-Empfang mit CRC-Prüfung und OBIS-Auswertung; MQTT; Feinschliff). Eine Aufzeichnung vom
+Lepus fehlt noch, getestet ist mit einem Easymeter-Log und öffentlichen Mitschnitten.
+
+Bedienungsanleitung für Anwender: [doc/anleitung.md](doc/anleitung.md).
 
 ## Hardware
 
@@ -60,8 +62,8 @@ Das ergibt `build/smartmeter.bin` (zum seriellen Flashen) und
 `build/smartmeter.signed.bin` (für OTA).
 
 Die Version steht in `CMakeLists.txt` (`APP_VERSION_*`). Konfiguriert wird mit
-`ninja menuconfig`, das Ergebnis landet in `sdkconfig`. Während der Entwicklung steht
-der Log-Level auf Info; für ein Release auf „No output“ stellen.
+`ninja menuconfig`, das Ergebnis landet in `sdkconfig`. Der Log-Level steht auf Info,
+auch im Betrieb (Ausgabe auf TX mit 9600 Baud, stört den SML-Empfang auf RX nicht).
 
 ### Signierschlüssel
 
@@ -89,7 +91,7 @@ darf kein Licht auf den IR-Empfänger fallen, sonst stört er RX.
 
 ```
 curl -i -X PUT --data-binary @build/smartmeter.signed.bin http://<ip>/firmware
-curl -i -X POST http://<ip>/reset
+curl -i http://<ip>/reset
 ```
 
 Bei ungültiger Signatur antwortet das Gerät mit `403`, und die laufende Firmware bleibt aktiv.
@@ -111,7 +113,7 @@ auf „Neustart“ klicken. Alternativ per REST:
 
 ```
 curl -i -X PUT -d '{"ssid":"MeinWLAN","password":"MeinPasswort"}' http://192.168.4.1/credentials
-curl -i -X POST http://192.168.4.1/reset
+curl -i http://192.168.4.1/reset
 ```
 
 ### MQTT
@@ -130,6 +132,8 @@ curl -s http://<ip>/mqtt
 - MQTT 3.1.1, QoS 0, kein TLS, Client-ID `SMARTMETER-xxxxxx`, Keepalive 30 s.
 - Nach einem Verbindungsabbruch versucht es das Gerät nach 2 s erneut, der Abstand
   verdoppelt sich bis 60 s.
+- Rückfallebene: Besteht 30 min lang keine Verbindung (keine IP-Adresse, oder MQTT
+  eingerichtet, aber nicht verbunden), startet das Gerät neu.
 
 | Topic | Inhalt | Retain |
 |---|---|---|
@@ -190,7 +194,7 @@ dann `swagger-ui.html` im Browser.
 |---|---|---|
 | GET | `/` | Einrichtungsseite |
 | GET | `/sysinfo` | Version, Name, Heap, WLAN, SML- und MQTT-Status |
-| GET/POST | `/reset` | Neustart |
+| GET | `/reset` | Neustart |
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
 | GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA (signiertes Image) |

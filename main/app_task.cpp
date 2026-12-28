@@ -8,6 +8,8 @@
    - otherwise: connect to WiFi immediately. In parallel, the button (GPIO0) is evaluated for 20 s.
      If it is held for 5 s without interruption, the onboarding flag is set and the device restarts
      into onboarding mode (no switch from station to access point at runtime).
+     WLAN and MQTT reconnect by themselves. As last resort, the device restarts, if there is no
+     connection for 30 min (no IP address, or MQTT configured but not connected).
 */
 //-----------------------------------------------------------------------------
 
@@ -42,6 +44,7 @@
 #define APP_BUTTON_POLL_MS          (100u)
 #define APP_ONBOARDING_TIMEOUT_MS   (15u * 60u * 1000u) //access point is closed after 15 minutes (restart)
 #define APP_SML_TIMEOUT_MS          (10u * 1000u)       //LED: no valid SML frame for 10 s
+#define APP_OFFLINE_RESTART_MS      (30u * 60u * 1000u) //restart, if there is no connection (WLAN, MQTT if configured) for 30 min
 #define APP_NVS_KEY_CREDENTIALS     "credentials"
 #define APP_NVS_KEY_ONBOARDING      "onboarding"        //u8: 1 = start into onboarding mode on next start-up
 
@@ -55,6 +58,7 @@ static const char * const TAG = "APP"; //log tag
 Mongoose::Manager mgooiManager;
 static Mongoose::HttpServer *httpServer;
 static Mongoose::SseConnection * logStream; //connection to a client for server-sent-event communication
+static bool operating; //normal operation (not onboarding): SML and MQTT are active
 CjsonPtr credentials;
 
 
@@ -113,15 +117,14 @@ static void _get_sysinfo(void *arg, Mongoose::HttpServer::Request *request,
         APP_SYSINFO_HEAP |
         // APP_SYSINFO_TASKS |
         APP_SYSINFO_WIFI |
-        APP_SYSINFO_SML |
-        APP_SYSINFO_MQTT |
+        (operating ? (APP_SYSINFO_SML | APP_SYSINFO_MQTT) : 0u) | //not active in onboarding mode
         0
     );
     response->replyJson(json);
 }
 
 
-// HTTP GET /reset, POST /reset
+// HTTP GET /reset
 // Response 200, text/plain
 static void _get_reset(void *arg, Mongoose::HttpServer::Request *request,
                        Mongoose::HttpServer::Response *response, const Mongoose::HttpServer::Route *route)
@@ -525,7 +528,6 @@ extern "C" void app_task(void * arg)
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/", 0u, &_get_root, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/sysinfo", 0u, &_get_sysinfo, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/reset", 0u, &_get_reset, nullptr);
-        httpServer->addHandler(Mongoose::HttpConnection::_POST_, "/reset", 0u, &_get_reset, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_OPTIONS_, "/firmware", 0u, &_options_firmware, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_PUT_, "/firmware", Mongoose::HttpServer::HANDLER_FLAGS_RECV_CHUNKED, &ota_put_firmware, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/measurement", 0u, &_get_measurement, nullptr);
@@ -583,6 +585,8 @@ static void restart_into_onboarding(void)
 //normal operation: connect to WiFi immediately; evaluate the button during the first 20 s
 static void operation(void)
 {
+    operating = true;
+
     //SML reception (polled in the mongoose task, like the HTTP handlers)
     app_sml_init();
     mgooiManager.setCyclicTimer(APP_SML_TASK_CYCLE_MS, &app_sml_task, nullptr);
@@ -596,8 +600,23 @@ static void operation(void)
     }
 
     uint32_t pressedMs = 0; //time the button is held without interruption
+    uint32_t onlineMs = app_time_ms(); //last time with connection
     while (true)
     {
+        //fallback: restart after a long time without connection
+        const bool online = e82_wifi_has_ip() && (!app_mqtt_is_configured() || app_mqtt_is_connected());
+        if (online)
+        {
+            onlineMs = app_time_ms();
+        }
+        else if ((app_time_ms() - onlineMs) >= APP_OFFLINE_RESTART_MS)
+        {
+            ESP_LOGW(TAG, "no connection for %u min (%s), restart", (unsigned)(APP_OFFLINE_RESTART_MS / 60000u),
+                e82_wifi_has_ip() ? "MQTT" : "WLAN");
+            e82_wifi_disconnect();
+            esp_restart();
+        }
+
         const bool window = (app_time_ms() < APP_BUTTON_WINDOW_MS);
         if (window)
         {
