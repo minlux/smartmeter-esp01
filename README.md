@@ -134,3 +134,8 @@ dann `swagger-ui.html` im Browser.
 
 `html/index.html` bearbeiten, dann `html/convert.sh` ausführen. Das erzeugt
 `main/index_htmlz.c` (deflate-komprimiert).
+
+## Lizenz
+
+GPL-2.0, siehe [LICENSE](LICENSE). Fremdkomponenten und deren Lizenzen stehen in
+[THIRD_PARTY.md](THIRD_PARTY.md).
