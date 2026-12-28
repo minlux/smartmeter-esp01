@@ -139,6 +139,18 @@ curl -s http://<ip>/mqtt
 
 Präfix-Standard: `smartmeter/xxxxxx` (letzte 3 Bytes der MAC).
 
+### Test-Broker (Docker)
+
+Für die Entwicklung gibt es in `tools/mosquitto/` einen Mosquitto-Broker ohne Anmeldung:
+
+```
+tools/mosquitto/start.sh          # startet den Container smartmeter-mosquitto (Port 1883)
+tools/mosquitto/sub.sh            # liest alle Topics unter smartmeter/ mit
+tools/mosquitto/stop.sh
+```
+
+Auf dem Gerät als Broker die IP des Rechners eintragen.
+
 ### Messwerte
 
 `<prefix>/state` und `GET /measurement` enthalten nur die Werte, die der Zähler sendet:
