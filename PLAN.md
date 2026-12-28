@@ -142,7 +142,7 @@ Neue Felder auf der Einrichtungsseite und unter `PUT /config`:
 
 - WLAN: SSID, Passwort (wie bisher)
 - MQTT: Host, Port (Standard 1883), User, Passwort (optional), Topic-Präfix
-  (Standard `smartmeter/<chipid>`), Publish-Intervall (Standard 10 s)
+  (Standard `smartmeter/<chipid>`); kein Publish-Intervall, gesendet wird pro SML-Frame
 
 Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nicht zurückgegeben.
 
@@ -197,7 +197,7 @@ Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nic
 | Topic | Inhalt | Retain |
 |---|---|---|
 | `…/status` | `online` / `offline` (LWT) | ja |
-| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` | nein, alle *n* s |
+| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` | nein, pro gültigem SML-Frame |
 | `…/info` | `{"version":"1.0.0","ip":"…","rssi":-61,"uptime":1234,"sml_ok":…,"sml_crc_err":…}` | ja, alle 60 s |
 
 Keine Home-Assistant-Discovery, keine MQTT-Befehle.
@@ -245,7 +245,7 @@ README.md
 | F4 | OTA-Weg | REST-API |
 | F5 | TX | ungenutzt (optional Debug) |
 | F6 | MQTT-Befehle | nein |
-| F7 | Normalbetrieb | sofort, Taster-Fenster parallel 60 s |
+| F7 | Normalbetrieb | sofort, Taster-Fenster parallel 20 s |
 | F8 | Zähler | Lepus 3.100.D.S.N.N.N.N.2, noch keine Aufzeichnung |
 | F9 | TLS | nein |
 | F10 | LED im Betrieb | Blitz pro gültigem SML-Frame |
@@ -254,6 +254,7 @@ README.md
 | F13 | OTA-Schlüssel | eigenes Schlüsselpaar |
 | F14 | PIN | noch nicht angefragt, siehe Abschnitt 14 |
 | F15 | HTTP-Server / MQTT | Mongoose für beides (statt esp_http_server / esp-mqtt) |
+| F16 | MQTT-Takt | ein `state`-Publish pro gültigem SML-Frame, kein Intervall, keine Pufferung |
 
 ## 13. Offene Fragen
 
