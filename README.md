@@ -8,8 +8,9 @@ Basis ist die SGW-Firmware (`pvmonitor/sgw/firmware_idf`) auf dem ESP8266_RTOS_S
 (IDF-Style, CMake). Die Bausteine dafür (WLAN, Taster, LED, REST-Server Mongoose,
 signiertes OTA) sind in dieses Repo kopiert.
 
-**Stand: Meilenstein 2** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA; SML-Rohempfang
-mit Frame-Erkennung und CRC-Prüfung). Auswertung der OBIS-Werte und MQTT folgen.
+**Stand: Meilenstein 4** (Gerüst, Start-Ablauf, Onboarding, REST-API, OTA; SML-Rohempfang
+mit Frame-Erkennung und CRC-Prüfung; MQTT). Die Auswertung der OBIS-Werte (Meilenstein 3)
+folgt, bis dahin enthält `state` nur einen Frame-Zähler.
 
 ## Hardware
 
@@ -113,6 +114,31 @@ curl -i -X PUT -d '{"ssid":"MeinWLAN","password":"MeinPasswort"}' http://192.168
 curl -i -X POST http://192.168.4.1/reset
 ```
 
+### MQTT
+
+Broker, Port, Benutzer, Passwort und Topic-Präfix werden auf der Einrichtungsseite
+eingetragen. Die Seite ist auch im normalen Betrieb unter `http://<ip>/` erreichbar.
+Änderungen gelten sofort, ohne Neustart. Alternativ per REST:
+
+```
+curl -i -X PUT -d '{"host":"192.168.1.10","user":"smartmeter","password":"geheim"}' http://<ip>/mqtt
+curl -s http://<ip>/mqtt
+```
+
+- Leerer Broker: MQTT aus. Hostnamen löst der DNS-Server aus dem DHCP auf (z. B. der
+  Router). mDNS-Namen (`.local`) gehen nicht, dann die IP eintragen.
+- MQTT 3.1.1, QoS 0, kein TLS, Client-ID `SMARTMETER-xxxxxx`, Keepalive 30 s.
+- Nach einem Verbindungsabbruch versucht es das Gerät nach 2 s erneut, der Abstand
+  verdoppelt sich bis 60 s.
+
+| Topic | Inhalt | Retain |
+|---|---|---|
+| `<prefix>/status` | `online` / `offline` (Last Will) | ja |
+| `<prefix>/state` | JSON, ein Publish pro gültigem SML-Frame | nein |
+| `<prefix>/info` | JSON: Version, Name, IP, RSSI, Uptime, freier Heap, SML-Zähler; alle 60 s | ja |
+
+Präfix-Standard: `smartmeter/xxxxxx` (letzte 3 Bytes der MAC).
+
 ### LED
 
 | Zustand | Muster |
@@ -121,7 +147,9 @@ curl -i -X POST http://192.168.4.1/reset
 | Taster gehalten | dauerhaft an |
 | Onboarding (Access Point) | 100 ms an, 300 ms aus |
 | WLAN wird verbunden | 1 Blitz alle 1,6 s |
-| WLAN verbunden (MQTT noch nicht) | 2 Blitze alle 1,6 s |
+| WLAN verbunden, MQTT nicht (oder nicht eingerichtet) | 2 Blitze alle 1,6 s |
+| MQTT verbunden, aber seit 10 s kein gültiger SML-Frame | 3 Blitze alle 1,6 s |
+| Betrieb: MQTT verbunden, SML-Frames kommen | aus |
 | gültiger SML-Frame empfangen | zusätzlich ein kurzer Blitz (50 ms) |
 
 ## REST-API
@@ -132,9 +160,10 @@ dann `swagger-ui.html` im Browser.
 | Methode | Pfad | Funktion |
 |---|---|---|
 | GET | `/` | Einrichtungsseite |
-| GET | `/sysinfo` | Version, Name, Heap, WLAN |
+| GET | `/sysinfo` | Version, Name, Heap, WLAN, SML- und MQTT-Status |
 | GET/POST | `/reset` | Neustart |
 | PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
+| GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA (signiertes Image) |
 | GET | `/sml/raw` | letzter gültiger SML-Frame (roh, als Hex) |
 | GET | `/sml/raw/error` | letzter ungültiger SML-Frame (CRC- oder Formatfehler, als Hex) |

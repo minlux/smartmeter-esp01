@@ -9,6 +9,8 @@
 #include "nvs_flash.h"
 #include "e82_nvs.h"
 
+uint32_t e82nvs; //nvs_handle_t for namespace "e82nvs"
+
 
 
 void e82_nvs_init(void)

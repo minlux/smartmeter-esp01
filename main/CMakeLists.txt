@@ -11,6 +11,7 @@ set(sources
     app_btn.c
     app_led.c
     app_sml.c
+    app_mqtt.cpp
     sml/sml_framer.c
     mgooi/mongoose.c
     mgooi/mongoose_ooi.cpp

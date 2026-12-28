@@ -220,6 +220,56 @@ paths:
         "200":
           description: Credentials erased
 
+  /mqtt:
+    get:
+      summary: Get the MQTT configuration and connection status
+      description: The password is not returned, only whether one is stored.
+      tags: [Configuration]
+      responses:
+        "200":
+          description: MQTT configuration and status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MqttConfig"
+    put:
+      summary: Update the MQTT configuration
+      description: >
+        Each field is optional: a missing field keeps the stored value, a
+        string (or number) sets it, `null` or `""` resets it (host: MQTT
+        disabled, port: 1883, user/password: none, prefix: default
+        `smartmeter/<last 3 bytes of the MAC>`). The configuration is persisted
+        to NVS flash and applies immediately (reconnect; "offline" is
+        published to the old status topic first).
+
+        Topics: `<prefix>/status` ("online"/"offline", last will, retained),
+        `<prefix>/state` (JSON, one message per valid SML frame),
+        `<prefix>/info` (JSON, retained, every 60 s). MQTT 3.1.1, QoS 0, no TLS.
+      tags: [Configuration]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MqttPatch"
+            example:
+              host: "192.168.1.10"
+              user: "smartmeter"
+              password: "secret"
+      responses:
+        "200":
+          description: Configuration updated; the new configuration and status (as GET)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MqttConfig"
+        "400":
+          description: Invalid body; the reason is given as text, nothing is changed
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /firmware:
     options:
       summary: CORS preflight for firmware upload
@@ -330,6 +380,8 @@ components:
             last_ok_age_ms:
               type: integer
               description: Time since the last valid frame (missing, if there was none yet)
+        mqtt:
+          $ref: "#/components/schemas/MqttStatus"
 
     Credentials:
       type: object
@@ -340,3 +392,60 @@ components:
         password:
           type: ["string", "null"]
           description: Wi-Fi password
+
+    MqttPatch:
+      type: object
+      properties:
+        host:
+          type: ["string", "null"]
+          description: Host name or IPv4 address of the broker (max. 63 characters, without `mqtt://` and port). Empty disables MQTT. Host names are resolved by the DNS server from DHCP (no mDNS, `.local` does not work).
+        port:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 65535
+          description: TCP port (default 1883)
+        user:
+          type: ["string", "null"]
+          description: User name (max. 64 characters), optional
+        password:
+          type: ["string", "null"]
+          description: Password (max. 64 characters), optional
+        prefix:
+          type: ["string", "null"]
+          description: Topic prefix (max. 64 characters, without `+`, `#`, spaces and leading/trailing `/`)
+
+    MqttConfig:
+      type: object
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+        user:
+          type: string
+        password_set:
+          type: boolean
+        prefix:
+          type: string
+          description: Effective topic prefix
+        status:
+          $ref: "#/components/schemas/MqttStatus"
+
+    MqttStatus:
+      type: object
+      properties:
+        state:
+          type: string
+          enum: [disabled, idle, connecting, connected]
+        connects:
+          type: integer
+          description: Successful connections since start-up
+        publishes:
+          type: integer
+          description: Messages sent
+        dropped:
+          type: integer
+          description: Messages dropped (connection stalled)
+        last_error:
+          type: integer
+          description: Reason of the last failed attempt or connection loss; CONNACK code (e.g. 4/5 = user/password refused) or -1 (network error, timeout). Missing if none.

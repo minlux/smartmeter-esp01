@@ -32,6 +32,7 @@
 #include "nvs_flash.h"
 #include "e82_nvs.h"
 #include "app_sml.h"
+#include "app_mqtt.h"
 #include "cJSON_Utils.h"
 
 
@@ -40,6 +41,7 @@
 #define APP_BUTTON_HOLD_MS          (5u * 1000u)        //button must be held for 5 s (without interruption) to start onboarding
 #define APP_BUTTON_POLL_MS          (100u)
 #define APP_ONBOARDING_TIMEOUT_MS   (15u * 60u * 1000u) //access point is closed after 15 minutes (restart)
+#define APP_SML_TIMEOUT_MS          (10u * 1000u)       //LED: no valid SML frame for 10 s
 #define APP_NVS_KEY_CREDENTIALS     "credentials"
 #define APP_NVS_KEY_ONBOARDING      "onboarding"        //u8: 1 = start into onboarding mode on next start-up
 
@@ -112,6 +114,7 @@ static void _get_sysinfo(void *arg, Mongoose::HttpServer::Request *request,
         // APP_SYSINFO_TASKS |
         APP_SYSINFO_WIFI |
         APP_SYSINFO_SML |
+        APP_SYSINFO_MQTT |
         0
     );
     response->replyJson(json);
@@ -127,6 +130,8 @@ static void _get_reset(void *arg, Mongoose::HttpServer::Request *request,
     (void)route;
     // reply 200
     response->replyText("OK, Reset will take place soon...");
+
+    app_mqtt_stop(); //publish "offline"
 
     // start timer to exectue the respective resets (in 500ms)
     mgooiManager.setOneshotTimer(500, [](void *arg) {
@@ -471,6 +476,8 @@ extern "C" void app_task(void * arg)
         }
     }
 
+    app_mqtt_init(); //MQTT configuration (GET/PUT /mqtt also in onboarding mode)
+
     // Initialize a mongoose manager, that implements an RTOS task to poll the connections
     int err = mgooiManager.init(4, 4*1024);
     if (err != 0)
@@ -504,6 +511,7 @@ extern "C" void app_task(void * arg)
         httpServer->addHandler(Mongoose::HttpConnection::_GET_, "/log-stream", 0u, &_server_sent_events_setup, &logStream);
         httpServer->addHandler(Mongoose::HttpConnection::_PUT_, "/credentials", 0u, &_put_credentials, nullptr);
         httpServer->addHandler(Mongoose::HttpConnection::_DEL_, "/credentials", 0u, &_delete_credentials, nullptr);
+        app_mqtt_register_http(httpServer);
     }
 
     const bool flag = take_onboarding_flag(); //always take (clear) the flag
@@ -555,6 +563,7 @@ static void operation(void)
     //SML reception (polled in the mongoose task, like the HTTP handlers)
     app_sml_init();
     mgooiManager.setCyclicTimer(APP_SML_TASK_CYCLE_MS, &app_sml_task, nullptr);
+    app_mqtt_start(); //connects as soon as there is an IP address
 
     {
         const char * const ssid = credentials.getStringValue("ssid");
@@ -586,9 +595,15 @@ static void operation(void)
         {
             app_led_set_pattern(APP_LED_WIFI_CONNECTING);
         }
+        else if (!app_mqtt_is_connected())
+        {
+            app_led_set_pattern(APP_LED_WIFI_CONNECTED); //also, if MQTT is not configured
+        }
         else
         {
-            app_led_set_pattern(APP_LED_WIFI_CONNECTED); //todo: MQTT state (milestone 4)
+            const uint32_t lastOkMs = app_sml_get_stats()->lastOkMs;
+            const bool smlOk = lastOkMs && ((app_time_ms() - lastOkMs) < APP_SML_TIMEOUT_MS);
+            app_led_set_pattern(smlOk ? APP_LED_OFF : APP_LED_NO_SML);
         }
 
         vTaskDelay(APP_BUTTON_POLL_MS / portTICK_RATE_MS);

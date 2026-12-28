@@ -34,6 +34,7 @@ static uint8_t lastErrorFrame[APP_SML_FRAME_SIZE_MAX];  //last invalid frame
 static size_t lastErrorFrameLen;
 static app_sml_stats_t stats;
 static uint32_t lastByteMs;
+static app_sml_frame_cb_t frameCallback;
 
 
 /* -- Implementation ------------------------------------------------------ */
@@ -97,7 +98,8 @@ void app_sml_task(void * arg)
                 stats.lastOkMs = now ? now : 1u;
                 store_frame(lastFrame, &lastFrameLen);
                 app_led_flash();
-                ESP_LOGD(TAG, "frame ok, %u bytes", (unsigned)framer.len);
+                ESP_LOGD(TAG, "frame ok, %u bytes", (unsigned)lastFrameLen);
+                if (frameCallback) frameCallback(lastFrame, lastFrameLen);
                 break;
 
             case SML_FRAMER_FRAME_CRC_ERROR:
@@ -126,6 +128,12 @@ void app_sml_task(void * arg)
         sml_framer_reset(&framer);
         ESP_LOGD(TAG, "gap within frame");
     }
+}
+
+
+void app_sml_set_frame_callback(app_sml_frame_cb_t callback)
+{
+    frameCallback = callback;
 }
 
 

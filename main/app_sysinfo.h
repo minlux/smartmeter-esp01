@@ -19,6 +19,7 @@ extern "C" {
 #define APP_SYSINFO_TASKS       (1u << 5)
 #define APP_SYSINFO_WIFI        (1u << 7)
 #define APP_SYSINFO_SML         (1u << 8)
+#define APP_SYSINFO_MQTT        (1u << 9)
 
 /* -- Types --------------------------------------------------------------- */
 

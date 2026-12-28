@@ -13,6 +13,7 @@
 /* -- Includes ------------------------------------------------------------ */
 #include <stdint.h>
 #include <stdio.h> //FILE
+#include <string.h> //strlen
 #include <sys/time.h> //struct timeval
 #include "mongoose.h"
 
@@ -39,6 +40,7 @@ namespace Mongoose
    class HttpServer;
    class WsConnection;
    class SseConnection;
+   class MqttClient;
 
    class Manager
    {
@@ -46,6 +48,7 @@ namespace Mongoose
    friend class HttpConnection;
    friend class HttpServer;
    friend class WsConnection;
+   friend class MqttClient;
 
 
    public:
@@ -545,6 +548,71 @@ namespace Mongoose
 #endif
    };
 
+
+
+   //MQTT client (MQTT 3.1.1, QoS 0, no TLS). Non-blocking: connect() starts the connection, the state changes
+   //are reported by the callback. Keep-alive pings and timeouts are handled internally (in the mongoose task).
+   //All methods may be called from any task (they take the manager lock), the callback is called in the mongoose task.
+   class MqttClient
+   {
+   public:
+      typedef struct
+      {
+         const char * url;          //e.g. "mqtt://192.168.1.10:1883" or "mqtt://broker.local:1883"
+         const char * clientId;     //null or empty: random client id
+         const char * user;         //null or empty: no user
+         const char * password;     //null or empty: no password
+         const char * willTopic;    //last will (null or empty: none)
+         const char * willMessage;
+         bool willRetain;
+         uint16_t keepalive;        //seconds (0: 60 s)
+         uint16_t connectTimeout;   //seconds until the CONNACK must be received (0: 10 s)
+      } Options_t;
+
+      typedef enum
+      {
+         STATE_IDLE = 0,            //no connection
+         STATE_CONNECTING,          //TCP connect / login in progress
+         STATE_CONNECTED,           //CONNACK ok
+      } State_t;
+
+      typedef void (*StateChange_t)(void * arg, State_t state, int reason); //reason: CONNACK code, or -1 (error, timeout, closed)
+
+      MqttClient(Manager * manager, StateChange_t callback = nullptr, void * arg = nullptr);
+      ~MqttClient();
+
+      int connect(const Options_t * opts);   //close an existing connection, start a new one. 0: started, -1: failed
+      void disconnect();                     //graceful disconnect (DISCONNECT, i.e. without last will)
+      inline State_t state() const { return _state; }
+      inline bool isConnected() const { return (_state == STATE_CONNECTED); }
+
+      //publish with QoS 0. 0: ok, -1: not connected, -2: send buffer full (message dropped)
+      int publish(const char * topic, const void * message, unsigned int len, bool retain = false);
+      inline int publish(const char * topic, const char * message, bool retain = false)
+      {
+         return publish(topic, message, strlen(message), retain);
+      }
+
+      static constexpr unsigned int SEND_BUFFER_LIMIT = 2048; //publish() drops messages, if more data is pending
+
+   private:
+      static void eventHandler(struct mg_connection * connection, int event, void * data, void * thiz);
+      void _eventHandler(struct mg_connection * connection, int event, void * data);
+      void setState(State_t state, int reason);
+      void close();
+
+      Manager * manager;
+      struct mg_connection * connection;
+      StateChange_t callback;
+      void * arg;
+      volatile State_t _state;
+      uint64_t connectMs;     //start of the connection attempt
+      uint64_t lastTxMs;      //last packet sent
+      uint64_t lastRxMs;      //last packet received
+      uint16_t keepalive;     //s
+      uint16_t connectTimeout;//s
+   };
+
 } //namespace Mongoose
 
 
@@ -558,4 +626,4 @@ namespace Mongoose
 
 
 
-#endif
+#endif

@@ -1,6 +1,6 @@
 # Plan: SML-Smartmeter → MQTT Firmware für ESP-01 (ESP8266)
 
-Stand: 2026-12-28 · Status: **Meilenstein 2 umgesetzt**
+Stand: 2026-12-28 · Status: **Meilenstein 2 und 4 umgesetzt** (M4 vorgezogen, M3 wartet auf die Aufzeichnung)
 
 ## 1. Ziel
 
@@ -138,13 +138,14 @@ Hinweis: Bei der SGW bedeutet der Doppelblitz „Betrieb“, hier „WLAN ok, MQ
 
 ## 6. Einrichtung und Konfiguration
 
-Neue Felder auf der Einrichtungsseite und unter `PUT /config`:
+Neue Felder auf der Einrichtungsseite; REST: `PUT /credentials` (WLAN) und `GET/PUT /mqtt`:
 
 - WLAN: SSID, Passwort (wie bisher)
 - MQTT: Host, Port (Standard 1883), User, Passwort (optional), Topic-Präfix
   (Standard `smartmeter/<chipid>`); kein Publish-Intervall, gesendet wird pro SML-Frame
 
-Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nicht zurückgegeben.
+Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /mqtt`) nicht zurückgegeben.
+MQTT-Änderungen gelten sofort (Reconnect), WLAN-Änderungen nach dem Neustart.
 
 ## 7. REST-API (Normalbetrieb und Onboarding)
 
@@ -153,13 +154,14 @@ Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nic
 | GET | `/` | Einrichtungs- bzw. Statusseite |
 | GET | `/sysinfo` | Version, Uptime, RSSI, freier Heap, MQTT-Status, SML-Zähler (ok/CRC-Fehler) |
 | GET | `/measurement` | letzte OBIS-Werte als JSON |
-| GET/PUT | `/config` | WLAN- und MQTT-Konfiguration |
+| PUT/DELETE | `/credentials` | WLAN-Zugangsdaten |
+| GET/PUT | `/mqtt` | MQTT-Konfiguration und -Status |
 | PUT | `/firmware` | OTA: `curl -X PUT --data-binary @firmware.signed.bin http://<ip>/firmware` |
 | POST | `/reset` | Neustart |
 | GET | `/sml/raw` | letzter roher SML-Frame als Hex (für Aufzeichnungen und Tests) |
 
 - **Schutz:** Die RSA-Signaturprüfung beim OTA wird übernommen, mit **eigenem
-  Schlüsselpaar** (nicht dem der SGW). `/config` und `/reset` bleiben ungeschützt (F11).
+  Schlüsselpaar** (nicht dem der SGW). `/credentials`, `/mqtt` und `/reset` bleiben ungeschützt (F11).
 - `doc/openapi.yaml` wird entsprechend angepasst.
 
 ## 8. SML-Empfang und Parser
@@ -191,14 +193,17 @@ Alles wird im NVS gespeichert. Passwörter werden beim Lesen (`GET /config`) nic
 
 - **MQTT-Client von Mongoose** (nicht esp-mqtt): läuft in derselben Ereignisschleife wie
   HTTP-Server und Timer, also ohne eigenen Task und Locks und mit wenig Flash. Dafür
-  bekommt `mongoose_ooi` eine kleine `MqttConnection`-Klasse. Klartext, QoS 0.
-- Präfix: `smartmeter/<chipid>/` (konfigurierbar)
+  bekommt `mongoose_ooi` eine kleine `MqttClient`-Klasse (umgesetzt). Klartext, QoS 0,
+  MQTT 3.1.1, Keepalive 30 s (Ping, Timeout-Erkennung), Reconnect mit 2 s … 60 s Abstand.
+- DNS: Der Resolver von Mongoose fragt den DNS-Server aus dem DHCP (statt 8.8.8.8), damit
+  lokale Hostnamen gehen. Kein mDNS.
+- Präfix: `smartmeter/<chipid>` (konfigurierbar)
 
 | Topic | Inhalt | Retain |
 |---|---|---|
 | `…/status` | `online` / `offline` (LWT) | ja |
-| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` | nein, pro gültigem SML-Frame |
-| `…/info` | `{"version":"1.0.0","ip":"…","rssi":-61,"uptime":1234,"sml_ok":…,"sml_crc_err":…}` | ja, alle 60 s |
+| `…/state` | `{"import_kwh":12345.6789,"export_kwh":12.3,"power_w":-345}` (bis M3: `{"frames_ok":n}`) | nein, pro gültigem SML-Frame |
+| `…/info` | `{"version":…,"name":…,"ip":…,"rssi":-61,"uptime_s":1234,"heap_free":…,"sml_frames_ok":…,"sml_frames_crc_error":…,"sml_frames_error":…}` | ja, alle 60 s |
 
 Keine Home-Assistant-Discovery, keine MQTT-Befehle.
 
@@ -213,8 +218,7 @@ main/
   e82_wifi.*, e82_nvs.*, e82_sys.*   aus SGW
   mgooi/                  Mongoose (aus SGW)
   ota.*                   PUT /firmware aus SGW, ohne Server-Poll
-  app_config.*            WLAN/MQTT-Konfiguration (NVS, REST)
-  app_mqtt.*              MQTT über Mongoose, LWT, Publisher
+  app_mqtt.*              MQTT-Konfiguration (NVS, REST), Verbindung, LWT, Publisher
   app_sml.*               UART-Treiber → Framer → Parser → Messwerte
   sml/                    sml_framer.c, sml_parser.c, crc16.c (SDK-unabhängig)
   index_htmlz.c           Einrichtungsseite mit MQTT-Feldern
@@ -230,8 +234,9 @@ README.md
 2. ✅ **SML-Rohempfang:** UART RX, Framer und CRC, `/sml/raw`, Zähler in `/sysinfo`.
    → **Aufzeichnung am Lepus erstellen.**
 3. **SML-Parser:** OBIS-Auswertung plus Host-Unit-Tests mit der Aufzeichnung, `/measurement`.
-4. **MQTT:** Konfiguration (Seite, REST, NVS), MQTT-Client von Mongoose (`MqttConnection` in
-   `mongoose_ooi`), LWT, `state` und `info`, Reconnect.
+4. ✅ **MQTT** (vorgezogen): Konfiguration (Seite, REST, NVS), MQTT-Client von Mongoose
+   (`MqttClient` in `mongoose_ooi`), LWT, `state` und `info`, Reconnect. Getestet auf der
+   SGW2 mit einem Test-Broker (Login, Ablehnung, Broker-Ausfall, Präfix-Wechsel, Hostname).
 5. **Feinschliff:** LED-Codes, Rückfall-Neustart, OpenAPI, Bedienungsanleitung, README,
    Größe prüfen (< 480 KB).
 

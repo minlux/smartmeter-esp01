@@ -19,7 +19,7 @@ extern "C" {
 /* -- Types --------------------------------------------------------------- */
 
 /* -- Global Variables ---------------------------------------------------- */
-uint32_t e82nvs; //nvs_handle_t for namespace "e82nvs"
+extern uint32_t e82nvs; //nvs_handle_t for namespace "e82nvs" (defined in e82_nvs.c)
 
 /* -- Function Prototypes ------------------------------------------------- */
 

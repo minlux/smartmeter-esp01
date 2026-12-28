@@ -1401,4 +1401,203 @@ namespace Mongoose
       manager->unlock();
       return cnt;
    }
+
+
+
+   MqttClient::MqttClient(Manager * manager, StateChange_t callback, void * arg)
+    : manager(manager), connection(nullptr), callback(callback), arg(arg), _state(STATE_IDLE),
+      connectMs(0), lastTxMs(0), lastRxMs(0), keepalive(60), connectTimeout(10)
+   {
+   }
+
+
+   MqttClient::~MqttClient()
+   {
+      manager->lock();
+      close();
+      manager->unlock();
+   }
+
+
+   //detach from the mongoose connection and close it (no more events are received from it)
+   void MqttClient::close()
+   {
+      if (connection)
+      {
+         connection->fn = nullptr;
+         connection->fn_data = nullptr;
+         connection->is_closing = 1;
+         connection = nullptr;
+      }
+      _state = STATE_IDLE;
+   }
+
+
+   void MqttClient::setState(State_t state, int reason)
+   {
+      _state = state;
+      if (callback) callback(arg, state, reason);
+   }
+
+
+   int MqttClient::connect(const Options_t * opts)
+   {
+      struct mg_mqtt_opts mo;
+      memset(&mo, 0, sizeof(mo));
+      if (opts->clientId) mo.client_id = mg_str(opts->clientId);
+      if (opts->user) mo.user = mg_str(opts->user);
+      if (opts->password) mo.pass = mg_str(opts->password);
+      if (opts->willTopic && opts->willMessage)
+      {
+         mo.topic = mg_str(opts->willTopic);
+         mo.message = mg_str(opts->willMessage);
+         mo.retain = opts->willRetain;
+      }
+      mo.version = 4; //MQTT 3.1.1
+      mo.clean = true;
+      keepalive = opts->keepalive ? opts->keepalive : 60;
+      connectTimeout = opts->connectTimeout ? opts->connectTimeout : 10;
+      mo.keepalive = keepalive;
+
+      manager->lock();
+      close(); //close existing connection (without notification)
+      //the login packet is queued in the send buffer immediately; the strings in opts are not referenced afterwards
+      connection = mg_mqtt_connect(&manager->manager, opts->url, &mo, &MqttClient::eventHandler, this);
+      const uint64_t now = mg_millis();
+      connectMs = lastTxMs = lastRxMs = now;
+      _state = connection ? STATE_CONNECTING : STATE_IDLE;
+      manager->unlock();
+      return connection ? 0 : -1;
+   }
+
+
+   void MqttClient::disconnect()
+   {
+      manager->lock();
+      if (connection)
+      {
+         if (_state == STATE_CONNECTED)
+         {
+            struct mg_mqtt_opts mo;
+            memset(&mo, 0, sizeof(mo));
+            mg_mqtt_disconnect(connection, &mo);
+            connection->fn = nullptr;
+            connection->fn_data = nullptr;
+            connection->is_draining = 1; //close after the DISCONNECT has been sent
+            connection = nullptr;
+            _state = STATE_IDLE;
+         }
+         else
+         {
+            close();
+         }
+      }
+      manager->unlock();
+   }
+
+
+   int MqttClient::publish(const char * topic, const void * message, unsigned int len, bool retain)
+   {
+      int result = -1;
+      manager->lock();
+      if (connection && (_state == STATE_CONNECTED))
+      {
+         if (connection->send.len > SEND_BUFFER_LIMIT)
+         {
+            result = -2; //connection stalls: drop the message instead of filling the heap
+         }
+         else
+         {
+            struct mg_mqtt_opts mo;
+            memset(&mo, 0, sizeof(mo));
+            mo.topic = mg_str(topic);
+            mo.message = mg_str_n((const char *)message, len);
+            mo.qos = 0;
+            mo.retain = retain;
+            mg_mqtt_pub(connection, &mo);
+            lastTxMs = mg_millis();
+            result = 0;
+         }
+      }
+      manager->unlock();
+      return result;
+   }
+
+
+   void MqttClient::eventHandler(struct mg_connection * connection, int event, void * data, void * thiz)
+   {
+      if (thiz) ((MqttClient *)thiz)->_eventHandler(connection, event, data);
+   }
+
+
+   //called in the mongoose task (lock held)
+   void MqttClient::_eventHandler(struct mg_connection * c, int event, void * data)
+   {
+      if (c != connection) return; //event of an old connection
+
+      switch (event)
+      {
+      case MG_EV_POLL:
+      {
+         const uint64_t now = *(const uint64_t *)data;
+         if (_state == STATE_CONNECTING)
+         {
+            if ((now - connectMs) > (1000u * connectTimeout))
+            {
+               MG_ERROR(("%lu MQTT connect timeout", c->id));
+               close();
+               setState(STATE_IDLE, -1);
+            }
+         }
+         else if (_state == STATE_CONNECTED)
+         {
+            if ((now - lastRxMs) > (1500u * keepalive)) //no PINGRESP (or anything else) for 1.5 x keepalive
+            {
+               MG_ERROR(("%lu MQTT keepalive timeout", c->id));
+               close();
+               setState(STATE_IDLE, -1);
+            }
+            else if ((now - lastTxMs) >= (500u * keepalive)) //nothing sent for half the keepalive time
+            {
+               mg_mqtt_ping(c);
+               lastTxMs = now;
+            }
+         }
+         break;
+      }
+
+      case MG_EV_MQTT_OPEN:
+      {
+         const int code = *(const uint8_t *)data; //CONNACK return code
+         lastRxMs = mg_millis();
+         if (code == 0)
+         {
+            setState(STATE_CONNECTED, 0);
+         }
+         else
+         {
+            close(); //mongoose closes it anyway
+            setState(STATE_IDLE, code);
+         }
+         break;
+      }
+
+      case MG_EV_MQTT_CMD:
+         lastRxMs = mg_millis(); //PINGRESP etc.
+         break;
+
+      case MG_EV_ERROR:
+         MG_ERROR(("%lu MQTT error: %s", c->id, (const char *)data));
+         break;
+
+      case MG_EV_CLOSE:
+         connection = nullptr; //mongoose frees the connection
+         _state = STATE_IDLE;
+         setState(STATE_IDLE, -1);
+         break;
+
+      default:
+         break;
+      }
+   }
 } //namespace Mongoose

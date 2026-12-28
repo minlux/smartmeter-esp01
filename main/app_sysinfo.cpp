@@ -14,6 +14,7 @@
 #include "app_version.h"
 #include "app_sysinfo.h"
 #include "app_sml.h"
+#include "app_mqtt.h"
 #include "printf/printf.h" //use lightwight alternative implementation of printf
 
 /* -- Defines ------------------------------------------------------------- */
@@ -186,6 +187,10 @@ CjsonObject app_sysinfo_get(const uint32_t flags)
         sml.add("frames_error", (unsigned int)stats->framesError);
         if (stats->lastOkMs) sml.add("last_ok_age_ms", (unsigned int)(now - stats->lastOkMs));
         obj.add("sml", (CjsonObject&&)sml);
+    }
+    if (flags & APP_SYSINFO_MQTT)
+    {
+        obj.add("mqtt", app_mqtt_get_status());
     }
     return obj;
 }

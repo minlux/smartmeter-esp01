@@ -15,6 +15,10 @@
   /* margin-bottom: 1em; */
 }
 
+.pf h3 {
+  margin: 1em 0 0.5em;
+}
+
 .pf fieldset {
   margin: 0;
   padding: 0.35em 0 0.75em;
@@ -89,13 +93,39 @@
 <div class="st"><i>by minlux</i></div>
 <div class="pf pfa">
   <fieldset>
+    <h3>WLAN</h3>
     <div class="pcg">
       <label for="ssid">SSID</label>
-      <input id="ssid" type="text" placeholder="Name des WLANs (2,4 GHz)">
+      <input id="ssid" type="text" placeholder="Name des WLANs (2,4 GHz), leer: unverändert">
     </div>
     <div class="pcg">
       <label for="password">Passwort</label>
       <input id="password" type="text" placeholder="WLAN-Passwort" autocomplete="off">
+    </div>
+    <h3>MQTT</h3>
+    <div class="pcg">
+      <label for="host">Broker</label>
+      <input id="host" type="text" placeholder="Hostname oder IP, leer: MQTT aus">
+    </div>
+    <div class="pcg">
+      <label for="port">Port</label>
+      <input id="port" type="number" min="1" max="65535" placeholder="1883">
+    </div>
+    <div class="pcg">
+      <label for="user">Benutzer</label>
+      <input id="user" type="text" placeholder="optional" autocomplete="off">
+    </div>
+    <div class="pcg">
+      <label for="mqttpw">Passwort</label>
+      <input id="mqttpw" type="text" placeholder="optional" autocomplete="off">
+    </div>
+    <div class="pcg">
+      <label for="prefix">Topic-Präfix</label>
+      <input id="prefix" type="text" placeholder="smartmeter/...">
+    </div>
+    <div class="pcg">
+      <label>Status</label>
+      <span id="status">-</span>
     </div>
     <div class="pc">
       <button onclick="submit()">Speichern</button>
@@ -104,34 +134,83 @@
   </fieldset>
 </div>
 <script>
+  function $(id) { return document.getElementById(id); }
+
+  const states = { disabled: 'aus', idle: 'nicht verbunden', connecting: 'verbinde...', connected: 'verbunden' };
+
+  function show(mqtt) {
+    $('host').value = mqtt.host;
+    $('port').value = mqtt.port;
+    $('user').value = mqtt.user;
+    $('mqttpw').value = '';
+    $('mqttpw').placeholder = mqtt.password_set ? 'gespeichert (leer: unverändert)' : 'optional';
+    $('prefix').value = mqtt.prefix;
+    showStatus(mqtt.status);
+  }
+
+  function showStatus(status) {
+    let text = states[status.state] || status.state;
+    if (status.last_error > 0) text += ' (Broker lehnt ab, Code ' + status.last_error + ')';
+    $('status').textContent = text;
+  }
+
+  function request(method, url, body, onok) {
+    let ajax = new XMLHttpRequest();
+    ajax.open(method, url);
+    ajax.onload = function() {
+      if (ajax.status == 200) {
+        onok(ajax.responseText);
+      } else {
+        alert('Fehler ' + ajax.status + ': ' + ajax.responseText);
+      }
+    };
+    ajax.send(body);
+  }
+
+  function load() {
+    request('GET', '/mqtt', null, function(text) { show(JSON.parse(text)); });
+  }
+
+  function poll() {
+    let ajax = new XMLHttpRequest();
+    ajax.open('GET', '/mqtt');
+    ajax.onload = function() { if (ajax.status == 200) showStatus(JSON.parse(ajax.responseText).status); };
+    ajax.send();
+  }
+
   function submit() {
     let credentials = {};
-    let ssid = document.getElementById('ssid').value;
-    let password = document.getElementById('password').value;
+    let ssid = $('ssid').value;
+    let password = $('password').value;
     if (ssid) credentials['ssid'] = ssid;
     if (password) credentials['password'] = password;
 
-    //call REST API
-    let ajax = new XMLHttpRequest();
-    ajax.open('PUT', '/credentials');
-    ajax.onload = function() {
-        if (ajax.status == 200) {
-            alert('Zugangsdaten gespeichert. Sie gelten nach dem Neustart.');
-        } else {
-            alert('Fehler ' + ajax.status + ': ' + ajax.responseText);
-        }
+    let mqtt = {
+      host: $('host').value.trim(),
+      port: $('port').value ? parseInt($('port').value) : null,
+      user: $('user').value,
+      prefix: $('prefix').value.trim()
     };
-    ajax.send(JSON.stringify(credentials));
+    if ($('mqttpw').value) mqtt['password'] = $('mqttpw').value;
+
+    request('PUT', '/mqtt', JSON.stringify(mqtt), function(text) {
+      show(JSON.parse(text));
+      if (Object.keys(credentials).length == 0) {
+        alert('MQTT-Einstellungen gespeichert, sie gelten sofort.');
+        return;
+      }
+      request('PUT', '/credentials', JSON.stringify(credentials), function() {
+        alert('Gespeichert. MQTT gilt sofort, die WLAN-Zugangsdaten nach dem Neustart.');
+      });
+    });
   }
 
   function restart() {
-    let ajax = new XMLHttpRequest();
-    ajax.open('POST', '/reset');
-    ajax.onload = function() {
-        alert('Gerät startet neu.');
-    };
-    ajax.send();
+    request('POST', '/reset', null, function() { alert('Gerät startet neu.'); });
   }
+
+  load();
+  setInterval(poll, 5000);
 </script>
 </body>
 </html>

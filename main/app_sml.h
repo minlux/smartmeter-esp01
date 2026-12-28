@@ -32,6 +32,9 @@ typedef struct
     uint32_t lastOkMs;      //time of the last valid frame (ms since start-up); 0: none yet
 } app_sml_stats_t;
 
+//called (in the mongoose task) for each valid frame: raw frame (with escape sequences), its length
+typedef void (*app_sml_frame_cb_t)(const uint8_t * frame, size_t len);
+
 /* -- Global Variables ---------------------------------------------------- */
 
 /* -- Function Prototypes ------------------------------------------------- */
@@ -41,6 +44,9 @@ void app_sml_init(void);
 
 //poll received bytes, detect frames. call every APP_SML_TASK_CYCLE_MS
 void app_sml_task(void * arg);
+
+//set the callback for valid frames (null: none)
+void app_sml_set_frame_callback(app_sml_frame_cb_t callback);
 
 const app_sml_stats_t * app_sml_get_stats(void);
 
